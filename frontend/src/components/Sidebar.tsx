@@ -540,6 +540,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   flexDirection: 'column',
                   gap: 2
                 }}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div
@@ -695,6 +696,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   flexDirection: 'column',
                   gap: 2
                 }}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
               >
                 <button
@@ -1264,6 +1266,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             flexDirection: 'column',
             gap: 2
           }}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
           <button

@@ -6,7 +6,7 @@ import { ToolCallCard } from './ToolCallCard'
 import { TodoPanel } from './TodoPanel'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ArtifactViewerModal } from './ArtifactViewerModal'
-import { fetchArtifacts, openArtifactFolder, openExternalURL } from '../api'
+import { copyToClipboard, fetchArtifacts, openArtifactFolder, openExternalURL } from '../api'
 import { GeminiSparkle, RefreshIcon } from './icons'
 import { Artifact, Message, Model, ModesInfo, PermissionRequest, Plan, ToolCall } from '../types'
 
@@ -200,6 +200,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Menu de contexto (botão direito) sobre um artefato
   const [artifactMenu, setArtifactMenu] = useState<{ artifact: Artifact; x: number; y: number } | null>(null)
+  const artifactMenuRef = useRef<HTMLDivElement>(null)
+  const artifactsDropdownRef = useRef<HTMLDivElement>(null)
 
   // Toast de feedback (ex.: falha ao abrir arquivo/pasta)
   const [toast, setToast] = useState<string | null>(null)
@@ -229,12 +231,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }
 
+  // Fecha o dropdown de artefatos ao clicar fora
+  useEffect(() => {
+    if (!artifactsOpen) return
+    const close = (e: MouseEvent) => {
+      if (artifactsDropdownRef.current && !artifactsDropdownRef.current.contains(e.target as Node)) {
+        setArtifactsOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [artifactsOpen])
+
   // Fecha o menu de contexto ao clicar fora ou pressionar Escape
   useEffect(() => {
     if (!artifactMenu) return
-    const close = () => setArtifactMenu(null)
+    const close = (e: MouseEvent) => {
+      if (artifactMenuRef.current && artifactMenuRef.current.contains(e.target as Node)) {
+        return
+      }
+      setArtifactMenu(null)
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close()
+      if (e.key === 'Escape') setArtifactMenu(null)
     }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', onKey)
@@ -263,96 +282,104 @@ export const ChatView: React.FC<ChatViewProps> = ({
         overflow: 'hidden'
       }}
     >
-      {/* Pill de Artefatos (canto superior direito) */}
-      {artifacts.length > 0 && (
-        <div
+      {/* Pill de Artefatos (canto superior direito fixo) */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 12,
+          right: 20,
+          zIndex: 20,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-end'
+        }}
+      >
+        <button
+          type="button"
+          onClick={handleToggleArtifacts}
+          title="Arquivos criados/modificados nesta conversa"
           style={{
-            position: 'absolute',
-            top: 12,
-            right: 20,
-            zIndex: 20,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-end'
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 12px',
+            borderRadius: 14,
+            backgroundColor: 'var(--bg-pill)',
+            border: '1px solid var(--border-card)',
+            fontSize: 12,
+            fontWeight: 500,
+            color: 'var(--text-secondary)',
+            cursor: 'pointer'
           }}
         >
-          <button
-            type="button"
-            onClick={handleToggleArtifacts}
-            title="Arquivos criados/modificados nesta conversa"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '5px 12px',
-              borderRadius: 14,
-              backgroundColor: 'var(--bg-pill)',
-              border: '1px solid var(--border-card)',
-              fontSize: 12,
-              fontWeight: 500,
-              color: 'var(--text-secondary)',
-              cursor: 'pointer'
-            }}
-          >
-            <span>📁 {artifacts.length} artefato{artifacts.length === 1 ? '' : 's'}</span>
-            <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>{artifactsOpen ? '▲' : '▼'}</span>
-          </button>
+          <span>📁 {artifacts.length} artefato{artifacts.length === 1 ? '' : 's'}</span>
+          <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>{artifactsOpen ? '▲' : '▼'}</span>
+        </button>
 
-          {artifactsOpen && (
+        {artifactsOpen && (
+          <div
+            ref={artifactsDropdownRef}
+            style={{
+              marginTop: 6,
+              width: 380,
+              maxWidth: '85vw',
+              borderRadius: 12,
+              backgroundColor: 'var(--bg-modal)',
+              border: '1px solid var(--border-card)',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
+              overflow: 'hidden'
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div
               style={{
-                marginTop: 6,
-                width: 380,
-                maxWidth: '85vw',
-                borderRadius: 12,
-                backgroundColor: 'var(--bg-modal)',
-                border: '1px solid var(--border-card)',
-                boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
-                overflow: 'hidden'
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 12px',
+                borderBottom: '1px solid var(--border-subtle)'
               }}
             >
-              <div
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                Artefatos da conversa
+              </span>
+              <button
+                type="button"
+                onClick={loadArtifacts}
+                title="Atualizar lista"
                 style={{
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '8px 12px',
-                  borderBottom: '1px solid var(--border-subtle)'
+                  gap: 4,
+                  padding: '3px 8px',
+                  borderRadius: 10,
+                  backgroundColor: 'transparent',
+                  border: '1px solid var(--border-card)',
+                  fontSize: 11,
+                  color: 'var(--text-muted)',
+                  cursor: loadingArtifacts ? 'wait' : 'pointer'
                 }}
               >
-                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                  Artefatos da conversa
-                </span>
-                <button
-                  type="button"
-                  onClick={loadArtifacts}
-                  title="Atualizar lista"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '3px 8px',
-                    borderRadius: 10,
-                    backgroundColor: 'transparent',
-                    border: '1px solid var(--border-card)',
-                    fontSize: 11,
-                    color: 'var(--text-muted)',
-                    cursor: loadingArtifacts ? 'wait' : 'pointer'
-                  }}
-                >
-                  <RefreshIcon size={12} className={loadingArtifacts ? 'animate-spin' : ''} />
-                  Atualizar
-                </button>
-              </div>
+                <RefreshIcon size={12} className={loadingArtifacts ? 'animate-spin' : ''} />
+                Atualizar
+              </button>
+            </div>
 
-              <div style={{ maxHeight: 300, overflowY: 'auto' }}>
-                {artifacts.map((a) => (
+            <div style={{ maxHeight: 300, overflowY: 'auto' }}>
+              {artifacts.length === 0 ? (
+                <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+                  Nenhum artefato detectado nesta conversa ainda.
+                </div>
+              ) : (
+                artifacts.map((a) => (
                   <button
                     key={a.path}
                     type="button"
                     onClick={() => handleArtifactItemClick(a)}
                     onContextMenu={(e) => {
                       e.preventDefault()
+                      e.stopPropagation()
                       setArtifactMenu({ artifact: a, x: e.clientX, y: e.clientY })
                     }}
                     title={`${a.path}
@@ -379,16 +406,16 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
                     <span style={{ color: 'var(--text-muted)', flexShrink: 0, fontSize: 11 }}>{formatSize(a.size)}</span>
                     <span style={{ color: 'var(--text-muted)', flexShrink: 0, fontSize: 11 }}>{formatModTime(a.modified)}</span>
                   </button>
-                ))}
-              </div>
-
-              <div style={{ padding: '6px 12px', fontSize: 11, color: 'var(--text-muted)' }}>
-                Clique em um arquivo para abrir no app padrão do sistema
-              </div>
+                ))
+              )}
             </div>
-          )}
-        </div>
-      )}
+
+            <div style={{ padding: '6px 12px', fontSize: 11, color: 'var(--text-muted)' }}>
+              Clique para abrir • Botão direito para opções (pasta, copiar caminho)
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Área de rolagem das mensagens */}
       <div
@@ -513,10 +540,11 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
       {/* Menu de contexto dos artefatos */}
       {artifactMenu && (
         <div
+          ref={artifactMenuRef}
           style={{
             position: 'fixed',
             left: Math.min(artifactMenu.x, window.innerWidth - 230),
-            top: Math.min(artifactMenu.y, window.innerHeight - 100),
+            top: Math.min(artifactMenu.y, window.innerHeight - 130),
             zIndex: 10000,
             minWidth: 210,
             backgroundColor: 'var(--bg-modal)',
@@ -527,6 +555,7 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
             display: 'flex',
             flexDirection: 'column'
           }}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -573,6 +602,32 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
             onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
           >
             📁 Abrir na pasta
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const p = artifactMenu.artifact.path
+              setArtifactMenu(null)
+              void copyToClipboard(p)
+              showToast('Caminho copiado!')
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '7px 10px',
+              border: 'none',
+              borderRadius: 6,
+              backgroundColor: 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: 12,
+              textAlign: 'left',
+              cursor: 'pointer'
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-pill)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+          >
+            📋 Copiar caminho
           </button>
         </div>
       )}

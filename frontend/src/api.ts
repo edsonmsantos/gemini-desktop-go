@@ -305,23 +305,31 @@ export async function exportResponsePdf(title: string, markdown: string): Promis
 // openExternalURL abre uma URL http/https no navegador padrão do sistema
 // ou se for um caminho local de arquivo (artefato, screenshot, anexo), abre via App.OpenArtifact ou API segura
 export async function openExternalURL(url: string): Promise<boolean> {
+  let clean = url.trim()
+  if (clean.startsWith('file://')) {
+    try {
+      clean = decodeURIComponent(clean.replace(/^file:\/\//, ''))
+    } catch {
+      clean = clean.replace(/^file:\/\//, '')
+    }
+  }
   try {
-    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
       if (window.go?.main?.App?.OpenArtifact) {
-        const err = await window.go.main.App.OpenArtifact(url)
+        const err = await window.go.main.App.OpenArtifact(clean)
         return !err
       }
       const res = await authFetch(`${getBaseURL()}/api/artifacts/open`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: url })
+        body: JSON.stringify({ path: clean })
       })
       return res.ok
     }
     const res = await authFetch(`${getBaseURL()}/api/open-url`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url })
+      body: JSON.stringify({ url: clean })
     })
     return res.ok
   } catch {
@@ -331,17 +339,58 @@ export async function openExternalURL(url: string): Promise<boolean> {
 
 // openArtifactFolder abre a pasta do arquivo/diretório no gerenciador de arquivos do sistema
 export async function openArtifactFolder(path: string): Promise<boolean> {
+  let clean = path.trim()
+  if (clean.startsWith('file://')) {
+    try {
+      clean = decodeURIComponent(clean.replace(/^file:\/\//, ''))
+    } catch {
+      clean = clean.replace(/^file:\/\//, '')
+    }
+  }
   try {
     if (window.go?.main?.App?.RevealArtifact) {
-      const err = await window.go.main.App.RevealArtifact(path)
+      const err = await window.go.main.App.RevealArtifact(clean)
       return !err
     }
     const res = await authFetch(`${getBaseURL()}/api/artifacts/reveal`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path })
+      body: JSON.stringify({ path: clean })
     })
     return res.ok
+  } catch {
+    return false
+  }
+}
+
+// copyToClipboard copia texto para a área de transferência de forma robusta
+// compatível com WebKitGTK / Wails (evita travamento de navigator.clipboard)
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (navigator?.clipboard?.writeText) {
+      const p = navigator.clipboard.writeText(text)
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('timeout')), 200)
+      )
+      await Promise.race([p, timeout])
+      return true
+    }
+  } catch {}
+
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    ta.style.left = '-9999px'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
   } catch {
     return false
   }

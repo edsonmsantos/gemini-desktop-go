@@ -3,11 +3,15 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"geminidesktop-go/internal/store"
 )
 
 // Artifact representa um arquivo criado/modificado pelo agente na conversa
@@ -30,8 +34,105 @@ const (
 	artifactMaxFiles = 200
 )
 
+var (
+	mdFileLinkRe = regexp.MustCompile(`\[([^\]]*)\]\((file:///[^)\s]+|/[^)\s]+|[^)\s:]+\.[a-zA-Z0-9_.-]{1,15})\)`)
+	bareFileRe   = regexp.MustCompile(`file:///[^\s<>"')\]]+`)
+	absPathRe    = regexp.MustCompile(`/(?:home|tmp|Users|var)/[^\s<>"')\]:]+\.[a-zA-Z0-9_.-]{1,15}`)
+	toolPathRe   = regexp.MustCompile(`(?:File|path|out_path|output)\s*[:=]?\s*['"]?([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_.-]{1,15})['"]?`)
+)
+
+func cleanCandidatePath(raw, cwd, home string) string {
+	target := strings.TrimSpace(raw)
+	if strings.HasPrefix(target, "file://") {
+		if unescaped, err := url.PathUnescape(strings.TrimPrefix(target, "file://")); err == nil {
+			target = unescaped
+		} else {
+			target = strings.TrimPrefix(target, "file://")
+		}
+	}
+	target = strings.TrimRight(target, ".,;:\")]}")
+	if target == "" {
+		return ""
+	}
+
+	if filepath.IsAbs(target) {
+		return filepath.Clean(target)
+	}
+
+	// Relativo: tenta resolver com cwd primeiro
+	if cwd != "" {
+		cand := filepath.Join(cwd, target)
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return filepath.Clean(cand)
+		}
+	}
+
+	// Se começar com Downloads/, Documents/, etc., tenta relativo à home do usuário
+	if home != "" {
+		cand := filepath.Join(home, target)
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return filepath.Clean(cand)
+		}
+	}
+
+	if cwd != "" {
+		return filepath.Clean(filepath.Join(cwd, target))
+	}
+	return ""
+}
+
+func extractArtifactsFromMessages(messages []*store.Message, cwd string) []Artifact {
+	home, _ := os.UserHomeDir()
+	seen := make(map[string]bool)
+	var out []Artifact
+
+	checkAndAdd := func(raw string) {
+		p := cleanCandidatePath(raw, cwd, home)
+		if p == "" || seen[p] {
+			return
+		}
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() {
+			return
+		}
+		seen[p] = true
+		out = append(out, Artifact{
+			Path:     p,
+			Name:     filepath.Base(p),
+			Size:     fi.Size(),
+			Modified: fi.ModTime().UnixMilli(),
+		})
+	}
+
+	for _, msg := range messages {
+		if msg == nil {
+			continue
+		}
+		text := msg.Content + "\n" + msg.Meta
+
+		for _, m := range mdFileLinkRe.FindAllStringSubmatch(text, -1) {
+			if len(m) > 2 {
+				checkAndAdd(m[2])
+			}
+		}
+		for _, m := range bareFileRe.FindAllString(text, -1) {
+			checkAndAdd(m)
+		}
+		for _, m := range absPathRe.FindAllString(text, -1) {
+			checkAndAdd(m)
+		}
+		for _, m := range toolPathRe.FindAllStringSubmatch(text, -1) {
+			if len(m) > 1 {
+				checkAndAdd(m[1])
+			}
+		}
+	}
+
+	return out
+}
+
 // GET /api/conversations/{id}/artifacts — lista arquivos criados/modificados
-// no workspace da conversa desde a sua criação, ordenados por modificação desc.
+// no workspace da conversa ou gerados nas mensagens/tool_calls, ordenados por modificação desc.
 func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -43,22 +144,38 @@ func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	cwd := strings.TrimSpace(conv.CWD)
-	if cwd == "" || !filepath.IsAbs(cwd) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"artifacts": []Artifact{}, "total": 0})
-		return
-	}
-	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"artifacts": []Artifact{}, "total": 0})
-		return
+
+	artifactsMap := make(map[string]Artifact)
+
+	// 1. Extrai arquivos gerados/referenciados nas mensagens e tool calls da conversa
+	if msgs, err := s.store.GetMessages(id); err == nil {
+		fromMsgs := extractArtifactsFromMessages(msgs, conv.CWD)
+		for _, a := range fromMsgs {
+			artifactsMap[a.Path] = a
+		}
 	}
 
-	baseline := time.UnixMilli(conv.CreatedAt)
-	artifacts := walkArtifacts(cwd, cwd, 0, baseline)
-	if artifacts == nil {
-		artifacts = []Artifact{}
+	// 2. Varre o diretório do workspace da conversa se for válido
+	cwd := strings.TrimSpace(conv.CWD)
+	if cwd != "" && filepath.IsAbs(cwd) {
+		if st, err := os.Stat(cwd); err == nil && st.IsDir() {
+			baseline := time.UnixMilli(conv.CreatedAt)
+			// Se o CWD for temporário exclusivo da conversa, aceita todos os arquivos não vazios
+			if strings.HasPrefix(cwd, s.getTempWorkspacesDir()) {
+				baseline = time.Time{}
+			}
+			fromWalk := walkArtifacts(cwd, cwd, 0, baseline)
+			for _, a := range fromWalk {
+				if _, exists := artifactsMap[a.Path]; !exists {
+					artifactsMap[a.Path] = a
+				}
+			}
+		}
+	}
+
+	artifacts := make([]Artifact, 0, len(artifactsMap))
+	for _, a := range artifactsMap {
+		artifacts = append(artifacts, a)
 	}
 
 	sort.Slice(artifacts, func(i, j int) bool {
@@ -97,7 +214,7 @@ func walkArtifacts(root, dir string, depth int, baseline time.Time) []Artifact {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || info.ModTime().Before(baseline) {
+		if err != nil || (!baseline.IsZero() && info.ModTime().Before(baseline)) {
 			continue
 		}
 		rel, err := filepath.Rel(root, full)

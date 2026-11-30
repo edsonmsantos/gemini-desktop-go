@@ -118,6 +118,73 @@ func TestHandleArtifacts_ConvSemCwd(t *testing.T) {
 	}
 }
 
+func TestHandleArtifacts_FromMessages(t *testing.T) {
+	st, err := store.NewStore(filepath.Join(t.TempDir(), "art_msg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	conv := &store.Conversation{
+		ID: "conv-msg", Title: "Conv Msg", Agent: "agy", ModelID: "m",
+		CWD: t.TempDir(), ACPSessionID: "s", CreatedAt: 1, UpdatedAt: 1,
+	}
+	if err := st.CreateConversation(conv); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cria arquivo em local externo
+	extDir := t.TempDir()
+	extFile := filepath.Join(extDir, "compilado.html")
+	if err := os.WriteFile(extFile, []byte("<h1>Compilado</h1>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mensagem do assistente referenciando o arquivo via file://
+	msg := &store.Message{
+		ConversationID: "conv-msg",
+		Seq:            1,
+		Role:           "assistant",
+		Content:        "Atualizado o relatório [compilado.html](file://" + extFile + ") com sucesso.",
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := st.AppendMessage(msg); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{store: st, mux: http.NewServeMux()}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts", s.handleArtifacts)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/conversations/conv-msg/artifacts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d", resp.StatusCode)
+	}
+
+	var out struct {
+		Artifacts []Artifact `json:"artifacts"`
+		Total     int        `json:"total"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Total != 1 || len(out.Artifacts) != 1 {
+		t.Fatalf("esperava 1 artefato detectado a partir das mensagens, obteve %d", out.Total)
+	}
+	if out.Artifacts[0].Path != extFile {
+		t.Fatalf("esperava path %s, obteve %s", extFile, out.Artifacts[0].Path)
+	}
+	if out.Artifacts[0].Name != "compilado.html" {
+		t.Fatalf("esperava nome compilado.html, obteve %s", out.Artifacts[0].Name)
+	}
+}
+
 // TestOpenURL_RejeitaArquivo valida que /api/open-url rejeita paths locais (P0.3)
 func TestOpenURL_RejeitaArquivo(t *testing.T) {
 	s := &Server{}

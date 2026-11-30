@@ -22,6 +22,10 @@ export function Quit() {
   return window['go']['main']['App']['Quit']();
 }
 
+export function RevealArtifact(arg1) {
+  return window['go']['main']['App']['RevealArtifact'](arg1);
+}
+
 export function SavePdfDialog(arg1, arg2) {
   return window['go']['main']['App']['SavePdfDialog'](arg1, arg2);
 }

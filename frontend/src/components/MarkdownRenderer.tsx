@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { CodeBlock } from './CodeBlock'
 import { CopyIcon, ExternalLinkIcon, FileIcon, FolderIcon } from './icons'
-import { openArtifactFolder, openExternalURL } from '../api'
+import { copyToClipboard, openArtifactFolder, openExternalURL } from '../api'
 
 interface MarkdownRendererProps {
   content: string
@@ -31,7 +31,11 @@ function resolveLink(href: string | undefined, cwd?: string): LinkTarget {
 
   let fullPath = trimmed
   if (fullPath.startsWith('file://')) {
-    fullPath = decodeURIComponent(fullPath.replace(/^file:\/\//, ''))
+    try {
+      fullPath = decodeURIComponent(fullPath.replace(/^file:\/\//, ''))
+    } catch {
+      fullPath = fullPath.replace(/^file:\/\//, '')
+    }
   }
 
   // Se for caminho relativo e tivermos cwd da conversa, junta para caminho absoluto
@@ -89,9 +93,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cwd
     target: LinkTarget
   } | null>(null)
 
+  const menuRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     if (!linkMenu) return
-    const handleClick = () => setLinkMenu(null)
+    const handleClick = (e: MouseEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) {
+        return
+      }
+      setLinkMenu(null)
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setLinkMenu(null)
     }
@@ -109,6 +120,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cwd
     <div style={{ lineHeight: 1.6, fontSize: 15, color: 'var(--text-primary)', wordBreak: 'break-word', position: 'relative' }}>
       <Markdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={(url) => url}
         components={{
           code(props) {
             const { className, children, ...rest } = props
@@ -315,6 +327,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cwd
       {/* Menu de Contexto para Links e Arquivos */}
       {linkMenu && (
         <div
+          ref={menuRef}
           style={{
             position: 'fixed',
             top: Math.min(linkMenu.y, window.innerHeight - 150),
@@ -330,6 +343,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cwd
             flexDirection: 'column',
             gap: 2
           }}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
           {linkMenu.target.isLocalFile ? (
@@ -369,7 +383,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cwd
                 onClick={() => {
                   const p = linkMenu.target.resolvedPath
                   setLinkMenu(null)
-                  void navigator.clipboard.writeText(p)
+                  void copyToClipboard(p)
                 }}
                 style={menuItemStyle}
                 onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)' }}
@@ -401,7 +415,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cwd
                 onClick={() => {
                   const u = linkMenu.target.resolvedPath
                   setLinkMenu(null)
-                  void navigator.clipboard.writeText(u)
+                  void copyToClipboard(u)
                 }}
                 style={menuItemStyle}
                 onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)' }}

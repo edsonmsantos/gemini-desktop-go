@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -240,13 +241,25 @@ func (a *App) SavePdfDialog(title, markdown string) string {
 	return path
 }
 
+func cleanArtifactInputPath(p string) string {
+	target := strings.TrimSpace(p)
+	if strings.HasPrefix(target, "file://") {
+		target = strings.TrimPrefix(target, "file://")
+		if unescaped, err := url.PathUnescape(target); err == nil {
+			target = unescaped
+		}
+	}
+	return target
+}
+
 // OpenArtifact abre com segurança um arquivo local de artefato, anexo ou screenshot
 // validado pelo servidor (rejeita qualquer caminho fora das pastas autorizadas).
 func (a *App) OpenArtifact(path string) string {
 	if a.server == nil {
 		return "servidor indisponível"
 	}
-	cleanPath, err := a.server.ValidateArtifactPath(path)
+	target := cleanArtifactInputPath(path)
+	cleanPath, err := a.server.ValidateArtifactPath(target)
 	if err != nil {
 		return err.Error()
 	}
@@ -261,7 +274,7 @@ func (a *App) RevealArtifact(path string) string {
 	if a.server == nil {
 		return "servidor indisponível"
 	}
-	target := strings.TrimSpace(path)
+	target := cleanArtifactInputPath(path)
 	if fi, err := os.Stat(target); err == nil {
 		if !fi.IsDir() {
 			target = filepath.Dir(target)

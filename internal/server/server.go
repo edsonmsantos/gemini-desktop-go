@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2193,9 +2194,11 @@ func (s *Server) collectAllowedDirs() []string {
 
 	if home != "" {
 		allowedDirs = append(allowedDirs,
+			filepath.Join(home, "Downloads"),
 			filepath.Join(home, "Downloads", "Gemini Desktop"),
 			filepath.Join(home, ".geminidesktop", "attachments"),
 			filepath.Join(home, ".geminidesktop", "screenshots"),
+			filepath.Join(home, ".gemini"),
 		)
 	}
 
@@ -2269,7 +2272,14 @@ func (s *Server) ValidateArtifactPath(path string) (string, error) {
 // ResolveAllowedPath valida o caminho contra os diretórios autorizados resolvendo
 // symlinks. Com allowDir=true aceita que o alvo seja um diretório (ex.: "abrir na pasta").
 func (s *Server) ResolveAllowedPath(path string, allowDir bool) (string, error) {
-	cleanPath := filepath.Clean(strings.TrimSpace(path))
+	clean := strings.TrimSpace(path)
+	if strings.HasPrefix(clean, "file://") {
+		clean = strings.TrimPrefix(clean, "file://")
+		if unescaped, err := url.PathUnescape(clean); err == nil {
+			clean = unescaped
+		}
+	}
+	cleanPath := filepath.Clean(clean)
 	if !filepath.IsAbs(cleanPath) {
 		abs, err := filepath.Abs(cleanPath)
 		if err != nil {
