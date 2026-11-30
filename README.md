@@ -20,13 +20,16 @@ Um cliente desktop nativo (Go + React/Wails) no estilo do Gemini, que conversa c
 
 ## 📦 Instalação & Atualização (Linux & Windows)
 
+A distribuição e atualização do Gemini Desktop é operada através de um **servidor de atualização dedicado na VPS** (`updates-backend`, PHP + SQLite embutido), dispensando fluxos manuais de release no GitHub e garantindo verificação criptográfica (SHA-256) com rollback automático em qualquer falha.
+
 ### 🐧 Linux (Instalador e Atualizador Automático)
 
 O script `install.sh` gerencia tanto a **primeira instalação** quanto as **atualizações futuras** de forma atômica e segura (finaliza instâncias antigas em execução, preserva dados e atualiza caches de ícones e desktop):
 
-#### 1. Instalação Rápida (via terminal)
+#### 1. Instalação Conectada ao Servidor VPS (Recomendado)
 ```bash
-curl -fsSL https://github.com/edsonmsantos/gemini-desktop-go/releases/latest/download/install.sh | bash -s -- --download
+# Baixa e instala a versão mais recente diretamente do servidor VPS:
+curl -fsSL https://updates.seudominio.com/install.sh | bash -s -- --download --url https://updates.seudominio.com
 ```
 
 #### 2. Instalação a partir do Repositório ou Clone Local
@@ -37,14 +40,16 @@ chmod +x install.sh
 ./install.sh
 ```
 > [!TIP]
-> **Como Atualizar:** Basta executar `./install.sh` (ou repetir o comando `curl`) a qualquer momento. O script detecta a instalação existente, finaliza o processo em execução com segurança, substitui o binário de forma atômica e atualiza os atalhos.
+> **Como Atualizar:** Basta executar `./install.sh` (ou `./install.sh --download`) a qualquer momento. O script detecta a instalação existente, finaliza o processo em execução com segurança, substitui o binário de forma atômica e atualiza os atalhos. Quando executado pelo aplicativo desktop, o processo de auto-atualização ocorre em segundo plano com confirmação do usuário.
 
 #### Opções do `install.sh`:
 | Comando | Descrição |
 |---|---|
-| `./install.sh` | Instala ou atualiza no escopo do usuário atual (`~/.local/share/geminidesktop`, binário em `~/.local/bin`) |
+| `./install.sh` | Instala ou atualiza usando o build local (`build/bin/geminidesktop-go`) |
+| `./install.sh --download` | Baixa a versão mais recente do servidor de atualizações VPS com validação SHA-256 |
+| `./install.sh --download --url <vps-url>` | Define a URL da VPS de atualizações e grava em `~/.geminidesktop/config.json` |
+| `./install.sh --channel dev` | Baixa a versão do canal de desenvolvimento (`dev`) em vez do estável |
 | `sudo ./install.sh` | Instalação global para todos os usuários do sistema (`/opt/geminidesktop`, binário em `/usr/local/bin`) |
-| `./install.sh --download` | Força o download da versão compilada mais recente diretamente das Releases do GitHub |
 | `./install.sh --uninstall` | Remove completamente o executável, atalhos `.desktop`, links simbólicos e ícones do sistema |
 
 #### Estrutura de Diretórios Criada no Linux:
@@ -57,10 +62,42 @@ chmod +x install.sh
 
 ### 🪟 Windows
 
-- Baixe o executável pré-compilado na [Página de Releases do GitHub](https://github.com/edsonmsantos/gemini-desktop-go/releases/latest):
-  - **`geminidesktop-go.exe`** (Executável nativo PE32+ para arquitetura x86-64, requer WebView2 runtime do Windows 10/11).
-- Execute diretamente ou crie um atalho na Área de Trabalho/Menu Iniciar.
-*(O instalador dedicado para Windows via InnoSetup está em desenvolvimento para as próximas versões).*
+- O executável pré-compilado para Windows (`geminidesktop-go.exe`) é distribuído diretamente pelo endpoint do servidor de atualizações na VPS:
+  - `GET https://updates.seudominio.com/api/latest?app=geminidesktop&os=windows&arch=amd64`
+- O cliente Windows possui o mesmo sistema nativo de auto-atualização in-place (`--update-apply`) com rotação de backup e rollback de integridade.
+
+---
+
+## 🚀 Pipeline de Release e Distribuição Contínua (VPS)
+
+> [!IMPORTANT]
+> **Fim do fluxo manual de releases no GitHub:** Não utilizamos mais o processo manual de criar e anexar binários em GitHub Releases. Todo o ciclo de build, assinatura, publicação e entrega é automatizado e servido pelo servidor de atualização dedicado na VPS (`updates-backend`).
+
+### 1. Deploy do Servidor de Atualização na VPS (`deploy-backend.sh`)
+O script `scripts/deploy-backend.sh` instala e configura o backend PHP + SQLite na VPS seguindo a disciplina de conexão única SSH (`ssh-deploy-discipline`):
+
+```bash
+# Executa upload tar-pipe em conexão única, cria data/, gera config.php com token seguro e prepara Nginx:
+./scripts/deploy-backend.sh --host pnl-root --domain updates.seudominio.com
+```
+
+### 2. Publicação Automatizada de Nova Release (`release-to-vps.sh`)
+Para compilar uma nova versão e disponibilizá-la imediatamente para todos os usuários:
+
+```bash
+export UPDATE_URL="https://updates.seudominio.com"
+export UPDATE_TOKEN="seu_token_secreto_64_chars"
+
+# Compila frontend, binários nativos (Linux e Windows), gera hashes SHA-256 e publica na VPS:
+./scripts/release-to-vps.sh --version 0.5.1 --notes "Correções de estabilidade e novas melhorias"
+```
+
+O script:
+1. Compila o frontend (`npm run build`).
+2. Compila os executáveis nativos via Wails (Linux `ELF` e Windows `.exe` via MinGW).
+3. Calcula os digests SHA-256 e valida os tamanhos.
+4. Envia os binários multipart para o endpoint seguro `/api/publish` do servidor VPS.
+5. Testa a disponibilidade pública imediatamente consultando `/api/latest`.
 
 ---
 
@@ -82,8 +119,8 @@ Verifique e assegure os pré-requisitos antes da execução:
 ### 2. Instalação Automatizada (Não-Interativa)
 O script de instalação é 100% não-interativo e seguro para automações de agentes:
 ```bash
-# Download e instalação direta da última release estável:
-curl -fsSL https://github.com/edsonmsantos/gemini-desktop-go/releases/latest/download/install.sh | bash -s -- --download
+# Download e instalação direta conectada ao servidor VPS de atualizações:
+curl -fsSL https://updates.seudominio.com/install.sh | bash -s -- --download --url https://updates.seudominio.com
 ```
 Certifique-se de que `~/.local/bin` está no `PATH` da sessão do agente.
 
