@@ -1,0 +1,33 @@
+{
+  "name": "browser-bridge",
+  "version": "0.1.0",
+  "description": "Bridge MCP local: expõe a aba ativa do Brave para agentes de IA (ZCode, Antigravity, etc.)",
+  "type": "module",
+  "private": true,
+  "main": "dist/index.js",
+  "bin": {
+    "browser-bridge": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc --watch",
+    "token": "node dist/index.js --token",
+    "test:unit": "node --test tests/unit/",
+    "smoke": "node scripts/smoke-test.mjs",
+    "fake-extension": "node scripts/fake-extension.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.13.0",
+    "ws": "^8.18.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.0",
+    "typescript": "^5.8.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

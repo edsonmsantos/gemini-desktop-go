@@ -13,7 +13,9 @@ require (
 	modernc.org/sqlite v1.63.0
 )
 
-replace github.com/edsonmsantos/browser-bridge => ../../browser-bridge
+// Vendorizado em third_party/browser-bridge para que o repositório compile
+// sem depender de uma pasta irmã fora do clone.
+replace github.com/edsonmsantos/browser-bridge => ./third_party/browser-bridge
 
 // Patch local: corrige cliques na bandeja no Windows (loop de mensagens na
 // mesma thread da janela). Ver third_party/systray/systray_windows.go: nativeStart.

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>input_real — página de teste</title>
+<style>
+  body { background: #101014; color: #e8e8ee; font: 14px/1.4 monospace; margin: 0; }
+  .alvo { position: fixed; width: 64px; height: 64px; border-radius: 50%;
+          background: #2563eb; color: #fff; display: flex; align-items: center;
+          justify-content: center; font-size: 11px; cursor: pointer; user-select: none; }
+  .alvo.ok { background: #16a34a; }
+  #alvo1 { left: 250px; top: 220px; }
+  #alvo2 { left: 520px; top: 420px; }
+  #ta { position: fixed; left: 100px; top: 520px; width: 620px; height: 96px;
+        background: #1a1a22; color: #e8e8ee; border: 1px solid #3a3a46; padding: 8px;
+        font: 13px monospace; }
+  #barra { position: fixed; top: 0; left: 0; right: 0; padding: 10px 14px;
+           background: #18181f; border-bottom: 1px solid #2a2a34; font-size: 12px; }
+  table { border-collapse: collapse; margin-top: 640px; width: 95%; font-size: 11px; }
+  td, th { border: 1px solid #2a2a34; padding: 2px 6px; text-align: left; }
+  tr.trusted-true td:first-child { color: #4ade80; }
+  tr.trusted-false td:first-child { color: #f87171; }
+</style>
+</head>
+<body>
+<div id="barra">
+  <b>input_real — teste</b> ·
+  mousemoves: <span id="c-move">0</span> ·
+  cliques: <span id="c-click">0</span> ·
+  teclas: <span id="c-key">0</span> ·
+  cursor (client): <span id="cur">–</span> ·
+  <button id="reset" style="float:right">reset log</button>
+</div>
+
+<div class="alvo" id="alvo1">ALVO 1</div>
+<div class="alvo" id="alvo2">ALVO 2</div>
+<textarea id="ta" placeholder="campo de digitação de teste"></textarea>
+
+<div id="log"></div>
+
+<script>
+window.__LOG = { mouse: [], clicks: [], keys: [], inputs: [] };
+window.__LAST = null;
+window.__GEO = null;
+
+function reg(arr, ev, extra) {
+  const rec = Object.assign({ t: performance.now(), type: ev.type,
+    x: Math.round(ev.clientX || 0), y: Math.round(ev.clientY || 0),
+    trusted: ev.isTrusted }, extra || {});
+  arr.push(rec);
+  const el = document.getElementById(ev.type === 'mousemove' ? 'c-move'
+    : (ev.type === 'keydown' || ev.type === 'keyup') ? 'c-key' : 'c-click');
+  if (el) el.textContent = arr.length;
+}
+
+window.addEventListener('mousemove', e => {
+  window.__LAST = { t: performance.now(), x: e.clientX, y: e.clientY, trusted: e.isTrusted };
+  reg(window.__LOG.mouse, e);
+}, { passive: true });
+
+['mousedown','mouseup','click','dblclick','contextmenu'].forEach(t =>
+  window.addEventListener(t, e => {
+    reg(window.__LOG.clicks, e, { button: e.button, detail: e.detail });
+    if (t === 'click' && e.target.classList && e.target.classList.contains('alvo'))
+      e.target.classList.add('ok');
+  }));
+
+['keydown','keyup'].forEach(t =>
+  window.addEventListener(t, e => reg(window.__LOG.keys, e, { key: e.key, code: e.code })));
+
+document.getElementById('ta').addEventListener('input', e => {
+  window.__LOG.inputs.push({ t: performance.now(), value: e.target.value });
+});
+
+document.getElementById('reset').addEventListener('click', () => window.__reset());
+window.__reset = () => {
+  window.__LOG = { mouse: [], clicks: [], keys: [], inputs: [] };
+  window.__LAST = null;
+  document.querySelectorAll('.alvo').forEach(a => a.classList.remove('ok'));
+  document.getElementById('ta').value = '';
+  ['c-move','c-click','c-key'].forEach(id => document.getElementById(id).textContent = '0');
+  document.getElementById('log').innerHTML = '';
+};
+
+function render() {
+  const el = document.getElementById('log');
+  const linhas = [];
+  const linha = (grp, r) => `<tr class="trusted-${r.trusted}"><td>${grp}</td><td>${r.type}</td>
+    <td>${r.trusted}</td><td>${r.x ?? ''},${r.y ?? ''}</td>
+    <td>${r.key ?? r.button ?? ''}</td><td>${Math.round(r.t)}</td></tr>`;
+  window.__LOG.clicks.forEach(r => linhas.push(linha('mouse-btn', r)));
+  window.__LOG.keys.slice(-14).forEach(r => linhas.push(linha('key', r)));
+  window.__LOG.mouse.slice(-6).forEach(r => linhas.push(linha('move', r)));
+  el.innerHTML = '<table><tr><th>grupo</th><th>evento</th><th>isTrusted</th><th>x,y</th><th>extra</th><th>t(ms)</th></tr>'
+    + linhas.join('') + '</table>'
+    + '<p>último input: <code>' + (window.__LOG.inputs.slice(-1)[0]?.value || '–').replace(/</g,'&lt;') + '</code></p>';
+}
+setInterval(() => {
+  document.getElementById('cur').textContent =
+    window.__LAST ? Math.round(window.__LAST.x) + ',' + Math.round(window.__LAST.y) : '–';
+  window.__GEO = { screenX: window.screenX, screenY: window.screenY,
+    outerW: window.outerWidth, outerH: window.outerHeight,
+    innerW: window.innerWidth, innerH: window.innerHeight, dpr: devicePixelRatio };
+  render();
+}, 250);
+</script>
+</body>
+</html>
