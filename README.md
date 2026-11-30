@@ -20,7 +20,7 @@ Um cliente desktop nativo (Go + React/Wails) no estilo do Gemini, que conversa c
 
 ## 📦 Instalação & Atualização (Linux & Windows)
 
-A distribuição e atualização do Gemini Desktop é operada através de um **servidor de atualização dedicado na VPS** (`updates-backend`, PHP + SQLite embutido), dispensando fluxos manuais de release no GitHub e garantindo verificação criptográfica (SHA-256) com rollback automático em qualquer falha.
+A distribuição e atualização do Gemini Desktop é operada através de um **servidor de atualização dedicado na VPS** (`https://gemini.stivetec.com`), dispensando fluxos manuais de release no GitHub e garantindo verificação criptográfica (SHA-256) com rollback automático em qualquer falha.
 
 ### 🐧 Linux (Instalador e Atualizador Automático)
 
@@ -29,7 +29,7 @@ O script `install.sh` gerencia tanto a **primeira instalação** quanto as **atu
 #### 1. Instalação Conectada ao Servidor VPS (Recomendado)
 ```bash
 # Baixa e instala a versão mais recente diretamente do servidor VPS:
-curl -fsSL https://updates.seudominio.com/install.sh | bash -s -- --download --url https://updates.seudominio.com
+curl -fsSL https://gemini.stivetec.com/install.sh | bash -s -- --download --url https://gemini.stivetec.com
 ```
 
 #### 2. Instalação a partir do Repositório ou Clone Local
@@ -40,7 +40,7 @@ chmod +x install.sh
 ./install.sh
 ```
 > [!TIP]
-> **Como Atualizar:** Basta executar `./install.sh` (ou `./install.sh --download`) a qualquer momento. O script detecta a instalação existente, finaliza o processo em execução com segurança, substitui o binário de forma atômica e atualiza os atalhos. Quando executado pelo aplicativo desktop, o processo de auto-atualização ocorre em segundo plano com confirmação do usuário.
+> **Como Atualizar:** Basta executar `./install.sh` (ou `./install.sh --download`) a qualquer momento. Quando executado pelo aplicativo desktop, o processo de auto-atualização ocorre em segundo plano com detecção rápida em cache, indicador de download e botão de confirmação.
 
 #### Opções do `install.sh`:
 | Comando | Descrição |
@@ -57,21 +57,48 @@ chmod +x install.sh
 - **Links Simbólicos no PATH:** `~/.local/bin/geminidesktop-go` e `~/.local/bin/gemini-desktop`
 - **Atalho no Menu Iniciar:** `~/.local/share/applications/geminidesktop-go.desktop`
 - **Ícones do Sistema:** `~/.local/share/icons/hicolor/{16x16..512x512}/apps/geminidesktop-go.png`
+- **Logs do Sistema:** `~/.geminidesktop/logs/geminidesktop.log`
 
 ---
 
 ### 🪟 Windows
 
 - O executável pré-compilado para Windows (`geminidesktop-go.exe`) é distribuído diretamente pelo endpoint do servidor de atualizações na VPS:
-  - `GET https://updates.seudominio.com/api/latest?app=geminidesktop&os=windows&arch=amd64`
-- O cliente Windows possui o mesmo sistema nativo de auto-atualização in-place (`--update-apply`) com rotação de backup e rollback de integridade.
+  - `GET https://gemini.stivetec.com/api/latest?app=geminidesktop&os=windows&arch=amd64`
+- O cliente Windows possui o mesmo sistema nativo de auto-atualização in-place (`--update-apply`) com rotação de backup, verificação SHA-256 e rollback de integridade.
+
+---
+
+### 🪵 Sistema Unificado de Logs
+
+O Gemini Desktop possui um subsistema nativo de logging persistente em disco (`internal/logger`):
+- **Localização dos Logs:**
+  - **Linux / macOS:** `~/.geminidesktop/logs/geminidesktop.log`
+  - **Windows:** `%APPDATA%\geminidesktop\logs\geminidesktop.log`
+  - **Portátil:** Se o diretório do próprio executável for gravável, o log também é gravado/espelhado ao lado do `.exe`.
+- **Rotação Automática:** Ao atingir 10 MB, o arquivo é rotacionado de forma atômica para `geminidesktop.log.old`.
+- **Acesso Rápido:** No modal de Configurações (`Modo Desenvolvedor`), clique em **"📁 Abrir pasta de logs"** ou consulte via endpoint REST `GET /api/logs/tail`.
+- **Acompanhamento em Tempo Real:**
+  ```bash
+  tail -f ~/.geminidesktop/logs/geminidesktop.log
+  ```
+
+---
+
+### 📁 Painel de Artefatos & Links no Chat
+
+- **Pill Permanente de Artefatos:** Localizada fixamente no canto superior direito do chat (`📁 X artefatos`).
+- **Detecção Inteligente:** O backend varre tanto a pasta CWD do workspace quanto os links Markdown (`file:///...`) e tool calls presentes no histórico da conversa (detectando arquivos em `~/Downloads`, `~/.gemini/` e pastas temporárias).
+- **Ações em Links e Arquivos:**
+  - Clique simples: abre no aplicativo/navegador padrão do sistema.
+  - Botão direito: abre menu de contexto com opções para **Abrir arquivo**, **📁 Abrir pasta no sistema** e **📋 Copiar caminho completo** (com suporte resiliente a WebKitGTK no Linux).
 
 ---
 
 ## 🚀 Pipeline de Release e Distribuição Contínua (VPS)
 
 > [!IMPORTANT]
-> **Fim do fluxo manual de releases no GitHub:** Não utilizamos mais o processo manual de criar e anexar binários em GitHub Releases. Todo o ciclo de build, assinatura, publicação e entrega é automatizado e servido pelo servidor de atualização dedicado na VPS (`updates-backend`).
+> **Fim do fluxo manual de releases no GitHub:** Não utilizamos mais o processo manual de criar e anexar binários em GitHub Releases. Todo o ciclo de build, assinatura, publicação e entrega é automatizado e servido pelo servidor de atualização dedicado na VPS (`gemini.stivetec.com`).
 
 ### 1. Deploy do Servidor de Atualização na VPS (`deploy-backend.sh`)
 O script `scripts/deploy-backend.sh` instala e configura o backend PHP + SQLite na VPS seguindo a disciplina de conexão única SSH (`ssh-deploy-discipline`):
@@ -85,11 +112,11 @@ O script `scripts/deploy-backend.sh` instala e configura o backend PHP + SQLite 
 Para compilar uma nova versão e disponibilizá-la imediatamente para todos os usuários:
 
 ```bash
-export UPDATE_URL="https://updates.seudominio.com"
+export UPDATE_URL="https://gemini.stivetec.com"
 export UPDATE_TOKEN="seu_token_secreto_64_chars"
 
 # Compila frontend, binários nativos (Linux e Windows), gera hashes SHA-256 e publica na VPS:
-./scripts/release-to-vps.sh --version 0.5.1 --notes "Correções de estabilidade e novas melhorias"
+./scripts/release-to-vps.sh --version 0.5.4 --notes "v0.5.4: logging persistente em arquivo, cache no download, endpoints de status e verificação manual"
 ```
 
 O script:
