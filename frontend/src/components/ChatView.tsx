@@ -37,6 +37,10 @@ interface ChatViewProps {
   onEditMessage?: (newText: string) => void
   conversationTitle?: string
   conversationId?: string
+  locked?: boolean
+  onLogin?: () => void
+  loginPending?: boolean
+  authError?: string | null
 }
 
 // WorkingIndicator: mostra que o agente está trabalhando enquanto nenhum
@@ -83,7 +87,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onRegenerate,
   onEditMessage,
   conversationTitle,
-  conversationId
+  conversationId,
+  locked,
+  onLogin,
+  loginPending,
+  authError
 }) => {
   // Índices das mensagens-alvo das ações: último prompt do usuário e última resposta/erro do assistente
   let lastUserIdx = -1
@@ -526,6 +534,10 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
             onAddFiles={onAddFiles}
             onRemoveFile={onRemoveFile}
             cwd={cwd}
+            locked={locked}
+            onLogin={onLogin}
+            loginPending={loginPending}
+            authError={authError}
           />
         </div>
       </div>

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,6 +47,32 @@ func (s *Server) GetUpdateChannel() string {
 	return s.updateChannel
 }
 
+// SetDefaultExecutionMode define o tipo de execução padrão ("ask", "full" ou
+// "total"). Atualiza também a auto-aprovação de permissões no cliente ACP.
+func (s *Server) SetDefaultExecutionMode(mode string) {
+	if !config.IsValidExecutionMode(mode) {
+		mode = config.ExecutionModeAsk
+	}
+	s.devMu.Lock()
+	s.defaultExecutionMode = mode
+	s.devMu.Unlock()
+	if s.client != nil {
+		approve := config.AutoApprovePermissions(mode)
+		s.client.SetAutoApprovePermissions(approve)
+		log.Printf("[config] tipo de execução: %s (auto-aprovar permissões: %v)", mode, approve)
+	}
+}
+
+// GetDefaultExecutionMode retorna o tipo de execução padrão ("ask" por padrão).
+func (s *Server) GetDefaultExecutionMode() string {
+	s.devMu.RLock()
+	defer s.devMu.RUnlock()
+	if s.defaultExecutionMode == "" {
+		return config.ExecutionModeAsk
+	}
+	return s.defaultExecutionMode
+}
+
 // SetConfigPath define o caminho explícito do arquivo de configuração
 func (s *Server) SetConfigPath(path string) {
 	s.devMu.Lock()
@@ -54,18 +81,20 @@ func (s *Server) SetConfigPath(path string) {
 }
 
 type configResponse struct {
-	DeveloperMode   bool   `json:"developerMode"`
-	UpdateChannel   string `json:"updateChannel"`
-	Port            int    `json:"port"`
-	BaseURL         string `json:"baseUrl"`
-	Agent           string `json:"agent"`
-	AutoUpdateCheck bool   `json:"autoUpdateCheck"`
+	DeveloperMode        bool   `json:"developerMode"`
+	UpdateChannel        string `json:"updateChannel"`
+	Port                 int    `json:"port"`
+	BaseURL              string `json:"baseUrl"`
+	Agent                string `json:"agent"`
+	AutoUpdateCheck      bool   `json:"autoUpdateCheck"`
+	DefaultExecutionMode string `json:"defaultExecutionMode"`
 }
 
 type updateConfigRequest struct {
-	DeveloperMode   *bool   `json:"developerMode,omitempty"`
-	UpdateChannel   *string `json:"updateChannel,omitempty"`
-	AutoUpdateCheck *bool   `json:"autoUpdateCheck,omitempty"`
+	DeveloperMode        *bool   `json:"developerMode,omitempty"`
+	UpdateChannel        *string `json:"updateChannel,omitempty"`
+	AutoUpdateCheck      *bool   `json:"autoUpdateCheck,omitempty"`
+	DefaultExecutionMode *string `json:"defaultExecutionMode,omitempty"`
 }
 
 // GET /api/config — retorna a configuração em tempo de execução
@@ -76,12 +105,13 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		port = 8399
 	}
 	resp := configResponse{
-		DeveloperMode:   s.IsDeveloperMode(),
-		UpdateChannel:   s.GetUpdateChannel(),
-		Port:            port,
-		BaseURL:         fmt.Sprintf("http://127.0.0.1:%d", port),
-		Agent:           s.agentBinary,
-		AutoUpdateCheck: true,
+		DeveloperMode:        s.IsDeveloperMode(),
+		UpdateChannel:        s.GetUpdateChannel(),
+		Port:                 port,
+		BaseURL:              fmt.Sprintf("http://127.0.0.1:%d", port),
+		Agent:                s.agentBinary,
+		AutoUpdateCheck:      true,
+		DefaultExecutionMode: s.GetDefaultExecutionMode(),
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -130,6 +160,15 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AutoUpdateCheck != nil {
 		cfg.AutoUpdateCheck = req.AutoUpdateCheck
+	}
+	if req.DefaultExecutionMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.DefaultExecutionMode))
+		if !config.IsValidExecutionMode(mode) {
+			http.Error(w, "defaultExecutionMode inválido (deve ser 'ask', 'full' ou 'total')", http.StatusBadRequest)
+			return
+		}
+		cfg.DefaultExecutionMode = mode
+		s.SetDefaultExecutionMode(mode)
 	}
 
 	if err := cfg.Save(cfgPath); err != nil {

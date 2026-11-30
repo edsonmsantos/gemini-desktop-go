@@ -1,4 +1,4 @@
-import { AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, Conversation, DiagnosticsInfo, FileContent, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
+import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, Conversation, DiagnosticsInfo, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
 
 declare module 'react' {
   // Permite custom properties (--var) em objetos de estilo
@@ -41,23 +41,36 @@ declare global {
 
 let tokenPromise: Promise<string | undefined> | null = null
 
+// Resolve o token da sessão. Não cacheia uma promise que falhe/trave: sem isso,
+// uma chamada feita antes do binding do Wails estar pronto deixaria toda a
+// aplicação sem token para sempre.
 export async function ensureSessionToken(): Promise<string | undefined> {
   if (typeof window === 'undefined') return undefined
   if (window.__GEMINI_TOKEN__) return window.__GEMINI_TOKEN__
-  if (window.go?.main?.App?.GetConfig) {
-    if (!tokenPromise) {
-      tokenPromise = window.go.main.App.GetConfig()
-        .then((cfg: any) => {
-          if (cfg?.token) {
-            window.__GEMINI_TOKEN__ = cfg.token
-          }
-          return window.__GEMINI_TOKEN__
-        })
-        .catch(() => undefined)
+  const getConfig = window.go?.main?.App?.GetConfig
+  if (!getConfig) return undefined
+  if (tokenPromise) return tokenPromise
+
+  tokenPromise = (async () => {
+    try {
+      const cfg = await Promise.race([
+        getConfig(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))
+      ])
+      if (cfg && (cfg as { token?: string }).token) {
+        window.__GEMINI_TOKEN__ = (cfg as { token?: string }).token
+      }
+      return window.__GEMINI_TOKEN__
+    } catch {
+      return undefined
+    } finally {
+      // Só mantém o cache quando conseguiu o token; caso contrário, permite
+      // nova tentativa na próxima chamada.
+      if (!window.__GEMINI_TOKEN__) tokenPromise = null
     }
-    return tokenPromise
-  }
-  return undefined
+  })()
+
+  return tokenPromise
 }
 
 export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -73,6 +86,24 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
     headers.set('X-Gemini-Token', token)
   }
   return fetch(input, { ...init, headers })
+}
+
+/**
+ * Aguarda o token da sessão ficar disponível. No Wails o token é injetado no
+ * window logo após o DOM ficar pronto, o que pode ocorrer depois do primeiro
+ * efeito do React. Sem isso, a carga inicial dispara sem token e recebe 401.
+ */
+export async function waitForSessionToken(timeoutMs = 8000): Promise<string | undefined> {
+  if (typeof window === 'undefined') return undefined
+  if (window.__GEMINI_TOKEN__) return window.__GEMINI_TOKEN__
+
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const token = await ensureSessionToken()
+    if (token) return token
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  return window.__GEMINI_TOKEN__
 }
 
 export function getBaseURL(): string {
@@ -206,6 +237,28 @@ export async function deleteConversation(id: string): Promise<void> {
   }
 }
 
+export class AgentNotAuthenticatedError extends Error {
+  constructor(message = 'O agente ACP está deslogado. Faça login com sua conta Google para continuar.') {
+    super(message)
+    this.name = 'AgentNotAuthenticatedError'
+  }
+}
+
+async function throwFriendly(res: Response, fallback: string): Promise<never> {
+  const text = await res.text()
+  let message = text
+  try {
+    const data = JSON.parse(text)
+    if (res.status === 412 && data?.code === 'agent_not_authenticated') {
+      throw new AgentNotAuthenticatedError(data?.error || undefined)
+    }
+    message = data?.error || data?.message || fallback
+  } catch (err) {
+    if (err instanceof AgentNotAuthenticatedError) throw err
+  }
+  throw new Error(message || fallback)
+}
+
 export async function sendPrompt(conversationId: string, text: string, files?: string[]): Promise<void> {
   const payload: { text: string; files?: string[] } = { text }
   if (files && files.length > 0) {
@@ -218,8 +271,7 @@ export async function sendPrompt(conversationId: string, text: string, files?: s
     body: JSON.stringify(payload)
   })
   if (!res.ok) {
-    const errText = await res.text()
-    throw new Error(errText || 'Falha ao enviar prompt')
+    await throwFriendly(res, 'Falha ao enviar prompt')
   }
 }
 
@@ -421,8 +473,7 @@ export async function regenerateConversation(id: string, text?: string): Promise
     body: JSON.stringify(text !== undefined ? { text } : {})
   })
   if (!res.ok) {
-    const errText = await res.text()
-    throw new Error(errText || 'Falha ao regenerar resposta')
+    await throwFriendly(res, 'Falha ao regenerar resposta')
   }
   return res.json()
 }
@@ -599,6 +650,55 @@ export async function fetchDiagnostics(): Promise<DiagnosticsInfo> {
     throw new Error('Falha ao obter diagnósticos')
   }
   return res.json()
+}
+
+export interface AgentInstallResult {
+  ok: boolean
+  path?: string
+  version?: string
+  error?: string
+}
+
+/**
+ * Instala o Antigravity CLI (agy) pelo canal oficial e reinicia o agente ACP.
+ * O download é grande (~235 MB) e pode levar alguns minutos.
+ */
+export async function installAgent(): Promise<AgentInstallResult> {
+  const res = await authFetch(`${getBaseURL()}/api/agent/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || 'Falha ao instalar o agente ACP')
+  }
+  return data as AgentInstallResult
+}
+
+export async function fetchAgentAuth(): Promise<AgentAuthResponse> {
+  const res = await authFetch(`${getBaseURL()}/api/agent/auth`)
+  if (!res.ok) {
+    throw new Error('Falha ao verificar a autenticação do agente')
+  }
+  return (await res.json()) as AgentAuthResponse
+}
+
+/**
+ * Inicia o fluxo OAuth do agente (abre o navegador). O backend responde assim
+ * que o fluxo começa; o resultado deve ser acompanhado por fetchAgentAuth().
+ */
+export async function loginAgent(): Promise<{ started: boolean; authenticated?: boolean; pending?: boolean }> {
+  const res = await authFetch(`${getBaseURL()}/api/agent/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || 'Falha ao iniciar o login do agente')
+  }
+  return data
 }
 
 export async function fetchOnboardingStatus(): Promise<boolean> {
@@ -911,7 +1011,7 @@ export async function getRuntimeConfig(): Promise<RuntimeConfig> {
   return res.json()
 }
 
-export async function updateRuntimeConfig(updates: { developerMode?: boolean; updateChannel?: string; autoUpdateCheck?: boolean }): Promise<RuntimeConfig> {
+export async function updateRuntimeConfig(updates: { developerMode?: boolean; updateChannel?: string; autoUpdateCheck?: boolean; defaultExecutionMode?: 'ask' | 'full' | 'total' }): Promise<RuntimeConfig> {
   const res = await authFetch(`${getBaseURL()}/api/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -919,6 +1019,46 @@ export async function updateRuntimeConfig(updates: { developerMode?: boolean; up
   })
   if (!res.ok) throw new Error(`Falha ao atualizar configuração (${res.status})`)
   return res.json()
+}
+
+export async function fetchChangedFiles(cwd?: string): Promise<ChangedFilesResponse> {
+  const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+  const res = await authFetch(`${getBaseURL()}/api/dev/changed-files${query}`)
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao listar arquivos modificados (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchFileDiff(path: string, cwd?: string): Promise<FileDiffResponse> {
+  const params = new URLSearchParams({ path })
+  if (cwd) params.set('cwd', cwd)
+  const res = await authFetch(`${getBaseURL()}/api/dev/file-diff?${params.toString()}`)
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao obter o diff (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function openInEditor(path: string): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/dev/open-in-editor`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path })
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    let message = text
+    try {
+      const data = JSON.parse(text)
+      message = data?.error || text
+    } catch {
+      // mantém o texto
+    }
+    throw new Error(message || `Falha ao abrir no VS Code (${res.status})`)
+  }
 }
 
 export async function getWorkspaceInstructionFile(cwd?: string): Promise<WorkspaceInstructionFile> {

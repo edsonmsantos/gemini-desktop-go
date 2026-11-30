@@ -255,7 +255,7 @@ func TestHandlePermissionRequest_ToolCallId(t *testing.T) {
 	client.sessionChans["S"] = eventCh
 
 	// 1. handlePermissionRequest com toolCall.toolCallId
-	reqID := int64(123)
+	reqID := jsonRPCID{valid: true, num: 123}
 	reqMsg := IncomingMessage{
 		JSONRPC: "2.0",
 		ID:      &reqID,

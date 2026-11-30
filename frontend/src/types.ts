@@ -178,10 +178,26 @@ export interface Artifact {
   modified: number
 }
 
+export interface AgentAuthStatus {
+  determined: boolean
+  authenticated: boolean
+  account?: string
+  source?: string
+  checkedAt?: string
+}
+
+export interface AgentAuthResponse extends AgentAuthStatus {
+  pending: boolean
+  error?: string
+}
+
 export interface DiagnosticsInfo {
   agentBinary: string
   agentFound: boolean
   agentAlive: boolean
+  agentAuthenticated?: boolean
+  agentAuthDetermined?: boolean
+  agentAccount?: string | null
   googleEmail: string | null
   dbOk: boolean
   port: number
@@ -194,6 +210,25 @@ export interface DiagnosticsInfo {
   report?: string
 }
 
+export interface ChangedFile {
+  path: string
+  status: string
+}
+
+export interface ChangedFilesResponse {
+  files: ChangedFile[]
+  available: boolean
+  reason?: string
+}
+
+export interface FileDiffResponse {
+  path: string
+  oldText: string
+  newText: string
+}
+
+export type ExecutionMode = 'ask' | 'full' | 'total'
+
 export interface RuntimeConfig {
   developerMode: boolean
   updateChannel: string
@@ -201,6 +236,7 @@ export interface RuntimeConfig {
   baseUrl: string
   agent: string
   autoUpdateCheck: boolean
+  defaultExecutionMode: ExecutionMode
 }
 
 export interface WorkspaceInstructionFile {

@@ -4,9 +4,9 @@ import { MarkdownRenderer } from './MarkdownRenderer'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallCard } from './ToolCallCard'
 import { BrowserToolCard } from './BrowserToolCard'
-import { PermissionCard } from './PermissionCard'
+
 import { PlanCard } from './PlanCard'
-import { Message, PermissionRequest, Plan, SourceResolution, ToolCall } from '../types'
+import { Message, Plan, SourceResolution, ToolCall } from '../types'
 import { exportResponsePdf, openExternalURL, resolveSources } from '../api'
 
 interface SourceLink {
@@ -98,7 +98,6 @@ function friendlyError(raw: string): { title: string; hint?: string } {
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
-  onRespondPermission,
   onRegenerate,
   onEdit,
   showRegenerate,
@@ -198,7 +197,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   // Tratar mensagens com meta JSON
   let toolCallData: ToolCall | null = null
-  let permissionData: PermissionRequest | null = null
   let planData: Plan | null = null
   let attachedFiles: string[] = []
 
@@ -207,8 +205,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       const parsed = JSON.parse(message.meta)
       if (message.role === 'tool_call') {
         toolCallData = parsed as ToolCall
-      } else if (message.role === 'permission') {
-        permissionData = parsed as PermissionRequest
       } else if (message.role === 'plan') {
         planData = parsed as Plan
       } else if (message.role === 'user' && Array.isArray(parsed)) {
@@ -411,13 +407,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     return <ToolCallCard toolCall={toolCallData} />
   }
 
-  if (message.role === 'permission' && permissionData) {
-    return (
-      <PermissionCard
-        request={permissionData}
-        onRespond={(callId, allow) => onRespondPermission?.(callId, allow)}
-      />
-    )
+  if (message.role === 'permission') {
+    // Pedidos de permissão são efêmeros (resolvidos pelo modal ao vivo). Não
+    // renderizamos cards históricos: eles apareceriam "pendurados" sem ação
+    // depois que o turno já foi autorizado/negado.
+    return null
   }
 
   if (message.role === 'plan' && planData) {

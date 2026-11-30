@@ -37,6 +37,30 @@ func TestDeriveAgentArgs(t *testing.T) {
 			expectError: false,
 		},
 		{
+			name:        "agy no Windows (.exe)",
+			binaryPath:  `C:\Users\dev\AppData\Local\agy\bin\agy.exe`,
+			expected:    []string{"acp"},
+			expectError: false,
+		},
+		{
+			name:        "gemini no Windows (.cmd)",
+			binaryPath:  `C:\Users\dev\nodejs\gemini.cmd`,
+			expected:    []string{"--acp"},
+			expectError: false,
+		},
+		{
+			name:        "nome em caixa alta com .exe",
+			binaryPath:  `AGY.EXE`,
+			expected:    []string{"acp"},
+			expectError: false,
+		},
+		{
+			name:        "executável desconhecido no Windows",
+			binaryPath:  `C:\tools\unknown-agent.exe`,
+			expected:    nil,
+			expectError: true,
+		},
+		{
 			name:        "binário desconhecido sem args deve retornar erro claro",
 			binaryPath:  "/opt/bin/unknown-agent",
 			expected:    nil,

@@ -17,6 +17,7 @@ import (
 	"geminidesktop-go/internal/bridge"
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/logger"
+	"geminidesktop-go/internal/mcpserver"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/updater"
@@ -28,6 +29,12 @@ func init() {
 }
 
 func main() {
+	// Subcomando MCP stdio: expõe o browser-bridge ao agy sem abrir a UI.
+	if len(os.Args) > 1 && os.Args[1] == "mcp-bridge" {
+		mcpserver.Run(os.Args[2:])
+		return
+	}
+
 	if _, err := logger.Init(updater.AppVersion); err != nil {
 		log.Printf("[logger] aviso: falha ao inicializar logging em arquivo: %v", err)
 	}
@@ -129,6 +136,8 @@ func main() {
 	}
 	srv.SetDeveloperMode(cfg.IsDeveloperMode())
 	srv.SetUpdateChannel(cfg.GetUpdateChannel())
+	srv.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
+	srv.EnsureBrowserBridgeMCP()
 
 	stopBridge, err := bridge.StartInProcess(cfg)
 	if err != nil {

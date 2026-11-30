@@ -371,6 +371,55 @@ func TestStore_DeleteMessagesFrom(t *testing.T) {
 	}
 }
 
+// Migração v3: pedidos de permissão persistidos por versões antigas devem ser
+// removidos do histórico (eram efêmeros e apareciam como cards "pendurados").
+func TestStore_MigrationRemovesLegacyPermissionMessages(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "perm_migration.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+
+	conv := &Conversation{ID: "c1", Title: "t", Agent: "agy", CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1}
+	if err := st.CreateConversation(conv); err != nil {
+		t.Fatalf("criar conversa: %v", err)
+	}
+	_ = st.AppendMessage(&Message{ConversationID: "c1", Role: "user", Content: "oi", CreatedAt: 1})
+	_ = st.AppendMessage(&Message{ConversationID: "c1", Role: "permission", Content: "exec", Meta: "{}", CreatedAt: 2})
+	_ = st.AppendMessage(&Message{ConversationID: "c1", Role: "assistant", Content: "ok", CreatedAt: 3})
+	st.Close()
+
+	// Simula um banco antigo: volta o schema_version para 2 e reintroduz uma
+	// mensagem de permissão, forçando a migração v3 a rodar de novo.
+	st2, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("reabrir store: %v", err)
+	}
+	defer st2.Close()
+	if _, err := st2.db.Exec(`DELETE FROM schema_version WHERE version = 3;`); err != nil {
+		t.Fatalf("reset version: %v", err)
+	}
+	if _, err := st2.db.Exec(`INSERT INTO messages (conversation_id, seq, role, content, meta, created_at) VALUES ('c1', 99, 'permission', 'x', '{}', 9);`); err != nil {
+		t.Fatalf("inserir permissão legada: %v", err)
+	}
+	st2.Close()
+
+	st3, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("reabrir para migrar: %v", err)
+	}
+	defer st3.Close()
+
+	msgs, _ := st3.GetMessages("c1")
+	for _, m := range msgs {
+		if m.Role == "permission" {
+			t.Fatalf("mensagem de permissão não foi removida: %+v", m)
+		}
+	}
+}
+
 func TestStore_AttachScreenshotToToolCall(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "screenshot_test.db")

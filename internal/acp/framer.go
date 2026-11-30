@@ -6,14 +6,60 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
 
+// jsonRPCID aceita id numérico ou string (a spec JSON-RPC 2.0 permite ambos).
+// O agy envia ids string, que antes quebravam o unmarshal da mensagem inteira
+// e faziam o pedido de permissão ser descartado silenciosamente.
+type jsonRPCID struct {
+	valid bool
+	isStr bool
+	num   int64
+	str   string
+}
+
+func (id *jsonRPCID) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || string(b) == "null" {
+		*id = jsonRPCID{}
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*id = jsonRPCID{valid: true, isStr: true, str: s}
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	f, err := strconv.ParseFloat(n.String(), 64)
+	if err != nil {
+		return err
+	}
+	*id = jsonRPCID{valid: true, num: int64(f)}
+	return nil
+}
+
+// String devolve o id no formato recebido, para reenviar na resposta.
+func (id jsonRPCID) String() string {
+	if id.isStr {
+		return strconv.Quote(id.str)
+	}
+	return strconv.FormatInt(id.num, 10)
+}
+
+func (id jsonRPCID) validID() bool { return id.valid }
+
 // IncomingMessage representa qualquer mensagem recebida no canal stdio
 type IncomingMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      *int64          `json:"id,omitempty"`
+	ID      *jsonRPCID      `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -86,11 +132,11 @@ func (f *Framer) readLoop() {
 			continue
 		}
 
-		if msg.ID != nil && msg.Method == "" {
-			// Resposta correlacionada por id
+		if msg.ID != nil && msg.ID.validID() && msg.Method == "" && !msg.ID.isStr {
+			// Resposta correlacionada por id (nossos requests usam id numérico)
 			f.pendingMu.Lock()
-			ch, ok := f.pending[*msg.ID]
-			delete(f.pending, *msg.ID)
+			ch, ok := f.pending[msg.ID.num]
+			delete(f.pending, msg.ID.num)
 			f.pendingMu.Unlock()
 
 			if ok {
@@ -213,8 +259,10 @@ func (f *Framer) Notify(method string, params interface{}) error {
 	return err
 }
 
-// Respond envia uma resposta JSON-RPC a uma solicitação vinda do outro lado
-func (f *Framer) Respond(id int64, result interface{}, rpcErr *jsonRPCError) error {
+// Respond envia uma resposta JSON-RPC a uma solicitação vinda do outro lado.
+// O id é reenviado no formato original (string ou número) para casar com a
+// requisição do agente.
+func (f *Framer) Respond(id jsonRPCID, result interface{}, rpcErr *jsonRPCError) error {
 	var rawResult json.RawMessage
 	if result != nil {
 		b, err := json.Marshal(result)
@@ -226,12 +274,12 @@ func (f *Framer) Respond(id int64, result interface{}, rpcErr *jsonRPCError) err
 
 	resp := struct {
 		JSONRPC string          `json:"jsonrpc"`
-		ID      int64           `json:"id"`
+		ID      json.RawMessage `json:"id"`
 		Result  json.RawMessage `json:"result,omitempty"`
 		Error   *jsonRPCError   `json:"error,omitempty"`
 	}{
 		JSONRPC: "2.0",
-		ID:      id,
+		ID:      json.RawMessage(id.String()),
 		Result:  rawResult,
 		Error:   rpcErr,
 	}

@@ -11,6 +11,9 @@ import (
 	"github.com/edsonmsantos/browser-bridge/crxsign"
 	"github.com/edsonmsantos/browser-bridge/extensionpack"
 	"github.com/edsonmsantos/browser-bridge/policymgr"
+
+	// Registra a extensão embutida no extensionpack (init do pacote).
+	_ "geminidesktop-go/internal/bridgeext"
 )
 
 type BrowserWizardStateResponse struct {
@@ -142,6 +145,10 @@ func (s *Server) checkAgentFound() bool {
 // GET /api/browser/wizard/state
 func (s *Server) handleBrowserWizardState(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+
+	// Garante que os arquivos da extensão existam em disco ao abrir a aba.
+	// É idempotente; falhas aqui não impedem o restante do estado.
+	_, _ = extensionpack.Extract(extensionpack.EmbeddedFS, s.getBrowserExtensionDir())
 
 	writer := s.getPolicyWriter()
 	targets := policymgr.GetPolicyTargets(runtime.GOOS, "all")

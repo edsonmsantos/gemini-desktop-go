@@ -1,11 +1,13 @@
 import React from 'react'
 import { SettingsIcon } from './icons'
-import { ThemeToggle } from './ThemeToggle'
 import { BrowserStatusPill } from './BrowserStatusPill'
-import { AgentInfo } from '../types'
+import { AgentInfo, AgentAuthStatus } from '../types'
 
 interface AgentFooterProps {
   agentInfo: AgentInfo | null
+  agentAuth?: AgentAuthStatus | null
+  onLogin?: () => void
+  loginPending?: boolean
   theme: 'dark' | 'light'
   onToggleTheme: () => void
   onOpenSettings: () => void
@@ -14,16 +16,18 @@ interface AgentFooterProps {
 
 export const AgentFooter: React.FC<AgentFooterProps> = ({
   agentInfo,
-  theme,
-  onToggleTheme,
+  agentAuth,
+  onLogin,
+  loginPending = false,
   onOpenSettings,
   onOpenBrowserSettings
 }) => {
   const email = agentInfo?.email
-
-  // Se email != null, extrai primeira letra em maiúsculo
-  const initial = email ? email.charAt(0).toUpperCase() : null
-  const displayName = email ? (email.includes('@') ? email.split('@')[0] : email) : null
+  const account = agentAuth?.account || email
+  const initial = account ? account.charAt(0).toUpperCase() : null
+  const displayName = account ? (account.includes('@') ? account.split('@')[0] : account) : null
+  // Só exibimos o estado deslogado quando a verificação foi concluída.
+  const loggedOut = Boolean(agentAuth?.determined && !agentAuth.authenticated)
 
   return (
     <div
@@ -37,8 +41,8 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
         gap: 8
       }}
     >
-      {/* Bloco condicional de usuário: só renderiza se email != null */}
-      {email && (
+      {/* Bloco de conta: usuário autenticado ou aviso de deslogado */}
+      {account ? (
         <div
           style={{
             display: 'flex',
@@ -46,9 +50,10 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
             gap: 10,
             overflow: 'hidden',
             flex: 1,
+            minWidth: 0,
             cursor: 'default'
           }}
-          title={email}
+          title={account}
         >
           <div
             style={{
@@ -68,7 +73,7 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
           >
             {initial}
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
             <span
               style={{
                 fontSize: 13,
@@ -90,7 +95,7 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
                 textOverflow: 'ellipsis'
               }}
             >
-              {email}
+              {account}
             </span>
             {agentInfo?.tier?.name && (
               <span
@@ -108,12 +113,51 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
             )}
           </div>
         </div>
-      )}
+      ) : loggedOut ? (
+        <button
+          type="button"
+          onClick={onLogin}
+          disabled={loginPending}
+          title="O agente está deslogado. Entrar com sua conta Google."
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 12px',
+            borderRadius: 20,
+            border: '1px solid var(--status-failed)',
+            backgroundColor: 'rgba(234, 67, 53, 0.12)',
+            color: 'var(--text-primary)',
+            fontSize: 12,
+            fontWeight: 500,
+            cursor: loginPending ? 'wait' : 'pointer',
+            opacity: loginPending ? 0.7 : 1,
+            flexShrink: 0
+          }}
+        >
+          <div
+            style={{
+              width: 20,
+              height: 20,
+              borderRadius: '50%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: 'var(--status-failed)',
+              color: '#ffffff',
+              fontSize: 11,
+              fontWeight: 700
+            }}
+          >
+            !
+          </div>
+          {loginPending ? 'Aguardando login…' : 'Deslogado · Entrar'}
+        </button>
+      ) : null}
 
-      {/* Botões de Ação do Rodapé: Pill Navegador + Tema + Configurações */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: email ? 0 : 'auto', flexShrink: 0 }}>
-        <BrowserStatusPill onClick={onOpenBrowserSettings} />
-        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+      {/* Botões de Ação do Rodapé: indicador do navegador + configurações */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: account || loggedOut ? 0 : 'auto', flexShrink: 0 }}>
+        <BrowserStatusPill onClick={onOpenBrowserSettings} compact />
         <button
           onClick={onOpenSettings}
           title="Configurações"

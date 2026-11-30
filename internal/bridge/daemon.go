@@ -12,6 +12,9 @@ import (
 	"github.com/edsonmsantos/browser-bridge/crxsign"
 	"github.com/edsonmsantos/browser-bridge/extensionpack"
 	"github.com/edsonmsantos/browser-bridge/relay"
+
+	// Registra a extensão embutida no extensionpack (init do pacote).
+	_ "geminidesktop-go/internal/bridgeext"
 )
 
 const AppVersion = "geminidesktop-go/0.2.0"
@@ -40,6 +43,16 @@ func StartInProcessWithCallback(cfg *config.Config, onApproval ApprovalCallback)
 	baseDir := os.Getenv("BROWSER_BRIDGE_DIR")
 	if baseDir == "" {
 		baseDir = relay.BaseDir()
+	}
+
+	// Garante que a extensão esteja extraída em disco no boot. O caminho
+	// (~/.browser-bridge/extension) é o que a UI mostra para "Carregar sem
+	// compactação"; sem isso, o usuário encontrava a pasta inexistente.
+	// Extract é idempotente (sempre reescreve os arquivos embutidos).
+	if extDir, eerr := extensionpack.Extract(extensionpack.EmbeddedFS, ""); eerr != nil {
+		log.Printf("[bridge] aviso: falha ao preparar extensão em disco: %v", eerr)
+	} else {
+		log.Printf("[bridge] extensão disponível em %s", extDir)
 	}
 
 	token, err := relay.LoadOrCreateToken()

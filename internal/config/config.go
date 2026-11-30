@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"geminidesktop-go/internal/acp"
 	"log"
@@ -36,6 +39,45 @@ type Config struct {
 	DeveloperMode              *bool       `json:"developerMode,omitempty"`   // nil ou false = desligado (default), true = ligado
 	ScreenshotsBaseDir         string      `json:"screenshotsBaseDir,omitempty"`
 	UserSkillsDir              string      `json:"userSkillsDir,omitempty"`
+	DefaultExecutionMode       string      `json:"defaultExecutionMode,omitempty"` // "ask" (padrão) ou "full"
+}
+
+// ExecutionModeAsk, ExecutionModeFull e ExecutionModeTotal são os valores
+// aceitos em DefaultExecutionMode.
+const (
+	ExecutionModeAsk   = "ask"   // pergunta sempre (modo "default" do agente)
+	ExecutionModeFull  = "full"  // acesso completo (modo "auto" do agente)
+	ExecutionModeTotal = "total" // acesso total: auto-aprova TODA permissão
+)
+
+// IsValidExecutionMode informa se o valor é um tipo de execução conhecido.
+func IsValidExecutionMode(mode string) bool {
+	return mode == ExecutionModeAsk || mode == ExecutionModeFull || mode == ExecutionModeTotal
+}
+
+// GetDefaultExecutionMode normaliza o modo de execução padrão ("ask" por padrão).
+func (c *Config) GetDefaultExecutionMode() string {
+	if c == nil {
+		return ExecutionModeAsk
+	}
+	if IsValidExecutionMode(c.DefaultExecutionMode) {
+		return c.DefaultExecutionMode
+	}
+	return ExecutionModeAsk
+}
+
+// AgentModeForExecution traduz o tipo de execução para o ID de modo do ACP.
+// "full" e "total" usam "auto" (o mais permissivo do agy); "ask" usa "default".
+func AgentModeForExecution(execMode string) string {
+	if execMode == ExecutionModeFull || execMode == ExecutionModeTotal {
+		return "auto"
+	}
+	return "default"
+}
+
+// AutoApprovePermissions indica se as permissões devem ser aceitas sozinhas.
+func AutoApprovePermissions(execMode string) bool {
+	return execMode == ExecutionModeTotal
 }
 
 // IsDeveloperMode retorna se o modo desenvolvedor está ativo (default false)
@@ -242,6 +284,10 @@ func LoadOrInit(customPath string) (*Config, error) {
 				cfg.CLIPath = cfg.Agent.Command
 			}
 
+			// Snapshot para persistir apenas quando a migração mudar algo.
+			origCmd := cfg.Agent.Command
+			origArgs := append([]string(nil), cfg.Agent.Args...)
+
 			// Autodetecção de args se ausentes
 			if len(cfg.Agent.Args) == 0 && cfg.Agent.Command != "" {
 				if args, err := acp.DeriveAgentArgs(cfg.Agent.Command); err == nil {
@@ -249,9 +295,35 @@ func LoadOrInit(customPath string) (*Config, error) {
 				}
 			}
 
+			// Config antiga gerada quando nenhum agente existia costuma fixar
+			// o default "gemini". Se ele não está disponível mas outro agente
+			// (ex.: agy) foi instalado depois, redetecta. Caminhos e comandos
+			// customizados são sempre preservados.
+			if strings.EqualFold(strings.TrimSpace(cfg.Agent.Command), "gemini") && !commandAvailable(cfg.Agent.Command) {
+				if detected, derr := acp.FindAgentBinary(); derr == nil {
+					cfg.Agent.Command = detected
+					if args, aerr := acp.DeriveAgentArgs(detected); aerr == nil {
+						cfg.Agent.Args = args
+					}
+					cfg.CLIPath = detected
+				}
+			}
+
 			if cfg.Port == 0 {
 				cfg.Port = 8399
 			}
+
+			// Persiste a migração (ex.: gemini -> agy) para que o arquivo em
+			// disco reflita o agente realmente usado. Falhas não impedem o uso
+			// da config em memória.
+			if cfg.Agent.Command != origCmd || !slices.Equal(cfg.Agent.Args, origArgs) {
+				if serr := cfg.Save(path); serr != nil {
+					log.Printf("[aviso] falha ao persistir config migrado: %v", serr)
+				} else {
+					log.Printf("[config] agente atualizado em disco: %s %v", cfg.Agent.Command, cfg.Agent.Args)
+				}
+			}
+
 			return &cfg, nil
 		}
 	}
@@ -271,6 +343,17 @@ func LoadOrInit(customPath string) (*Config, error) {
 		log.Printf("[aviso] falha ao escrever config.json: %v", err)
 	}
 	return cfg, nil
+}
+
+// commandAvailable informa se o comando existe no PATH ou como caminho absoluto.
+func commandAvailable(cmd string) bool {
+	if _, err := exec.LookPath(cmd); err == nil {
+		return true
+	}
+	if fi, err := os.Stat(cmd); err == nil && !fi.IsDir() {
+		return true
+	}
+	return false
 }
 
 // Save grava a configuração em disco com garantia atômica (arquivo temporário + rename).

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>Browser Bridge</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        width: 340px;
+        margin: 0;
+        padding: 14px;
+        color: #1f2937;
+      }
+      h3 {
+        margin: 0 0 10px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        margin: 10px 0 4px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 8px;
+        border: 1px solid #d1d5db;
+        border-radius: 6px;
+        font-size: 13px;
+      }
+      #token {
+        font-family: ui-monospace, monospace;
+        font-size: 11px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      button {
+        padding: 7px 12px;
+        border: 0;
+        border-radius: 6px;
+        background: #2563eb;
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1d4ed8;
+      }
+      #status {
+        font-size: 13px;
+      }
+      #hint {
+        font-size: 12px;
+        color: #6b7280;
+        margin: 10px 0 0;
+        line-height: 1.4;
+      }
+      code {
+        background: #f3f4f6;
+        padding: 1px 4px;
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <h3>🌉 Browser Bridge <span id="badge">…</span></h3>
+    <label for="token">Token do daemon (opcional — o pareamento é automático pelo ID da extensão)</label>
+    <input id="token" type="text" placeholder="vazio = pareamento automático" autocomplete="off" spellcheck="false" />
+    <label for="port">Porta do daemon</label>
+    <input id="port" type="number" value="9223" />
+    <div class="row">
+      <button id="save">Salvar e reconectar</button>
+    </div>
+    <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid #e5e7eb;">
+      <button id="open-cache" type="button" style="width: 100%; background: #059669; justify-content: center; display: flex; align-items: center; gap: 6px;">
+        🗄️ Abrir Gerenciador de Cache (48h)
+      </button>
+    </div>
+    <p id="hint">
+      Veja o token com <code>npm run token</code> na pasta do browser-bridge, ou no arquivo
+      <code>~/.browser-bridge/token.txt</code>.
+    </p>
+    <script src="options.js"></script>
+  </body>
+</html>

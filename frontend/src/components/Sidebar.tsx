@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { FolderIcon, GeminiSparkle, MoreVerticalIcon, PenIcon, SearchIcon, SidebarCollapseIcon, SpinnerIcon, TrashIcon } from './icons'
 import { WorkspaceList } from './WorkspaceList'
 import { AgentFooter } from './AgentFooter'
-import { AgentInfo, Conversation, Workspace } from '../types'
+import { AgentInfo, AgentAuthStatus, Conversation, Workspace } from '../types'
 import { deleteFolder, fetchConversations, openArtifactFolder, setConversationFolder } from '../api'
 
 interface SidebarProps {
@@ -12,6 +12,9 @@ interface SidebarProps {
   workspaces: Workspace[]
   selectedCwd: string
   agentInfo: AgentInfo | null
+  agentAuth?: AgentAuthStatus | null
+  onLogin?: () => void
+  loginPending?: boolean
   theme: 'dark' | 'light'
   onToggleTheme: () => void
   onNewConversation: () => void
@@ -31,6 +34,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   workspaces,
   selectedCwd,
   agentInfo,
+  agentAuth,
+  onLogin,
+  loginPending,
   theme,
   onToggleTheme,
   onNewConversation,
@@ -799,6 +805,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }
 
   if (isCollapsed) {
+    const collapsedAccount = agentAuth?.account || agentInfo?.email || null
+    const collapsedInitial = collapsedAccount ? collapsedAccount.charAt(0).toUpperCase() : null
     return (
       <div
         style={{
@@ -845,6 +853,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <PenIcon size={18} />
         </button>
+
+        {/* Conta do usuário logado também no modo recolhido */}
+        {collapsedAccount ? (
+          <button
+            type="button"
+            onClick={onLogin}
+            title={collapsedAccount}
+            style={{
+              marginTop: 'auto',
+              width: 36,
+              height: 36,
+              borderRadius: '50%',
+              backgroundColor: '#1a73e8',
+              color: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 14,
+              fontWeight: 600,
+              flexShrink: 0,
+              boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+              cursor: onLogin ? 'pointer' : 'default'
+            }}
+          >
+            {collapsedInitial}
+          </button>
+        ) : (
+          agentAuth?.determined && !agentAuth.authenticated ? (
+            <button
+              type="button"
+              onClick={onLogin}
+              disabled={loginPending}
+              title="Deslogado · Entrar"
+              style={{
+                marginTop: 'auto',
+                width: 36,
+                height: 36,
+                borderRadius: '50%',
+                backgroundColor: 'rgba(234, 67, 53, 0.15)',
+                border: '1px solid var(--status-failed)',
+                color: 'var(--status-failed)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 14,
+                fontWeight: 700,
+                flexShrink: 0,
+                cursor: loginPending ? 'wait' : 'pointer'
+              }}
+            >
+              !
+            </button>
+          ) : null
+        )}
       </div>
     )
   }
@@ -1242,12 +1304,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Rodapé condicional: avatar de iniciais se email != null + engrenagem + tema */}
       <AgentFooter
         agentInfo={agentInfo}
+        agentAuth={agentAuth}
+        onLogin={onLogin}
+        loginPending={loginPending}
         theme={theme}
         onToggleTheme={onToggleTheme}
         onOpenSettings={() => onOpenSettings('general')}
         onOpenBrowserSettings={onOpenBrowserSettings || (() => onOpenSettings('browser'))}
       />
-
       {/* Menu de Contexto flutuante (botão direito) da conversa */}
       {contextMenu && (
         <div

@@ -19,6 +19,16 @@ var (
 
 const maxLogSize = 10 * 1024 * 1024 // 10 MB
 
+// tolerantWriter ignora erros de escrita. Em apps GUI do Windows o handle de
+// stderr é inválido; sem isso, um io.MultiWriter abortaria o log inteiro no
+// primeiro erro e nada chegaria ao arquivo.
+type tolerantWriter struct{ w io.Writer }
+
+func (t tolerantWriter) Write(p []byte) (int, error) {
+	_, _ = t.w.Write(p)
+	return len(p), nil
+}
+
 // Init inicializa o sistema de logs gravando simultaneamente em stderr e em arquivo.
 // O arquivo de log é criado preferencialmente na pasta de dados (~/.geminidesktop/logs/geminidesktop.log)
 // e, se a pasta do executável for gravável, também espelhado ou gravado na pasta do .exe.
@@ -45,7 +55,7 @@ func Init(appVersion string) (string, error) {
 		return "", fmt.Errorf("falha ao abrir arquivo de log %s: %w", mainLogPath, err)
 	}
 
-	writers := []io.Writer{os.Stderr, f}
+	writers := []io.Writer{tolerantWriter{f}, tolerantWriter{os.Stderr}}
 
 	// Tenta criar também na pasta do executável caso seja diferente e gravável
 	if exe, err := os.Executable(); err == nil {
@@ -56,7 +66,7 @@ func Init(appVersion string) (string, error) {
 		if exeDir != dir {
 			exeLogPath := filepath.Join(exeDir, "geminidesktop.log")
 			if exeF, err := os.OpenFile(exeLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
-				writers = append(writers, exeF)
+				writers = append(writers, tolerantWriter{exeF})
 			}
 		}
 	}

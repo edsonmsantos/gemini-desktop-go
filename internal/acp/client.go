@@ -11,12 +11,15 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"geminidesktop-go/internal/sysproc"
 )
 
 func init() {
@@ -111,7 +114,7 @@ var (
 )
 
 type pendingPermission struct {
-	reqID   *int64
+	reqID   *jsonRPCID
 	callID  string
 	options []PermissionOption
 }
@@ -135,6 +138,10 @@ type Client struct {
 	pendingPerms map[string]pendingPermission // callID -> pendingPermission
 	permsMu      sync.Mutex
 
+	// autoApprovePermission, quando ligado, responde automaticamente "allow"
+	// a todo pedido de permissão (nível "acesso total").
+	autoApprovePermission bool
+
 	models      []ModelInfo
 	authMethods []AuthMethod
 
@@ -145,10 +152,19 @@ type Client struct {
 	onExitFunc func()
 }
 
+// agentBaseName normaliza o nome do executável para reconhecer o agente mesmo
+// quando o Windows entrega "agy.exe", "gemini.cmd" ou "GEMINI.EXE".
+func agentBaseName(binaryPath string) string {
+	base := strings.ToLower(filepath.Base(binaryPath))
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base
+}
+
 // DeriveAgentArgs infere os argumentos ACP a partir do nome base do binário
 func DeriveAgentArgs(binaryPath string) ([]string, error) {
-	base := filepath.Base(binaryPath)
-	switch base {
+	switch agentBaseName(binaryPath) {
 	case "gemini":
 		return []string{"--acp"}, nil
 	case "agy":
@@ -162,34 +178,49 @@ func DeriveAgentArgs(binaryPath string) ([]string, error) {
 
 // FindAgentBinary busca um agente ACP instalado (agy ou gemini) no sistema
 func FindAgentBinary() (string, error) {
-	// 1. Procura agy no PATH
-	if p, err := exec.LookPath("agy"); err == nil {
-		return p, nil
-	}
-	// 2. Procura agy em ~/.local/bin/agy
 	home, _ := os.UserHomeDir()
-	agyLocal := filepath.Join(home, ".local", "bin", "agy")
-	if _, err := os.Stat(agyLocal); err == nil {
-		return agyLocal, nil
+
+	// 1. PATH (no Windows o LookPath resolve .exe/.cmd via PATHEXT)
+	for _, name := range []string{"agy", "gemini"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
 	}
 
-	// 3. Procura gemini no PATH
-	if p, err := exec.LookPath("gemini"); err == nil {
-		return p, nil
+	// 2. Locais conhecidos por sistema operacional
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			candidates = append(candidates,
+				filepath.Join(local, "agy", "bin", "agy.exe"), // instalador oficial do Antigravity
+				filepath.Join(local, "Programs", "agy", "agy.exe"),
+			)
+		}
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			candidates = append(candidates, filepath.Join(appData, "npm", "gemini.cmd")) // npm install -g
+		}
+		if home != "" {
+			candidates = append(candidates, filepath.Join(home, ".local", "bin", "agy.exe"))
+		}
+	} else {
+		if home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "bin", "agy"),
+				filepath.Join(home, ".npm-global", "bin", "gemini"),
+			)
+		}
+		candidates = append(candidates, "/usr/local/bin/agy", "/usr/local/bin/gemini")
 	}
 
-	// 4. Procura gemini via glob em ~/.nvm/versions/node/*/bin/gemini
-	if matches, err := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "gemini")); err == nil && len(matches) > 0 {
-		return matches[len(matches)-1], nil
+	// 3. Instalações do npm via nvm (Linux/macOS)
+	if home != "" {
+		if matches, err := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "gemini")); err == nil && len(matches) > 0 {
+			candidates = append(candidates, matches[len(matches)-1])
+		}
 	}
 
-	// 5. Outros locais comuns do gemini
-	candidates := []string{
-		"/usr/local/bin/gemini",
-		filepath.Join(home, ".npm-global", "bin", "gemini"),
-	}
 	for _, cand := range candidates {
-		if _, err := os.Stat(cand); err == nil {
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
 			return cand, nil
 		}
 	}
@@ -241,6 +272,7 @@ func (c *Client) startProcessLocked() error {
 
 	cmd := exec.Command(bin, args...)
 	configureProcessGroup(cmd)
+	sysproc.HideConsole(cmd)
 	cmd.Stderr = c.logFile
 
 	stdinPipe, err := cmd.StdinPipe()
@@ -259,9 +291,10 @@ func (c *Client) startProcessLocked() error {
 		_ = stdoutPipe.Close()
 
 		// Fallback para --experimental-acp APENAS se o binário for gemini
-		if filepath.Base(bin) == "gemini" && len(args) > 0 && args[0] == "--acp" {
+		if agentBaseName(bin) == "gemini" && len(args) > 0 && args[0] == "--acp" {
 			fallbackCmd := exec.Command(bin, "--experimental-acp")
 			configureProcessGroup(fallbackCmd)
+			sysproc.HideConsole(fallbackCmd)
 			fallbackCmd.Stderr = c.logFile
 			sIn, errIn := fallbackCmd.StdinPipe()
 			sOut, errOut := fallbackCmd.StdoutPipe()
@@ -363,7 +396,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 // handleIncomingMessage roteia notificações e chamadas do agente
 func (c *Client) handleIncomingMessage(msg IncomingMessage) {
-	// Se for uma requisição de permissão com ID emitida pelo agente
+	// Se for uma requisição de permissão emitida pelo agente
 	if msg.Method == "session/request_permission" {
 		c.handlePermissionRequest(msg)
 		return
@@ -401,7 +434,7 @@ func (c *Client) handlePermissionRequest(msg IncomingMessage) {
 		callID = params.ToolCall.ID
 	}
 	if callID == "" && msg.ID != nil {
-		callID = fmt.Sprintf("req-%d", *msg.ID)
+		callID = "req-" + msg.ID.String()
 	}
 
 	c.permsMu.Lock()
@@ -415,6 +448,15 @@ func (c *Client) handlePermissionRequest(msg IncomingMessage) {
 	tcStatus := ToolCallStatus(params.ToolCall.Status)
 	if tcStatus == "" {
 		tcStatus = ToolCallPending
+	}
+
+	// Acesso total: responde "allow" automaticamente, sem pedir à UI.
+	// Em goroutine para não bloquear o readLoop.
+	if c.autoApproveEnabled() {
+		go func(callID string) {
+			_ = c.RespondPermission(callID, true)
+		}(callID)
+		return
 	}
 
 	ev := Event{
@@ -759,6 +801,9 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 		}
 		c.permsMu.Unlock()
 
+		// Acesso total: aprova automaticamente em goroutine (não bloqueia o
+		// readLoop, que é onde este código roda).
+		autoApprove := c.autoApproveEnabled()
 		c.emitEvent(Event{
 			Type:      "permission_request",
 			SessionID: sessID,
@@ -775,6 +820,11 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 				},
 			},
 		})
+		if autoApprove {
+			go func(callID string) {
+				_ = c.RespondPermission(callID, true)
+			}(id)
+		}
 	}
 }
 
@@ -1047,6 +1097,31 @@ func (c *Client) Restart(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.restartLocked(ctx)
+}
+
+// SetAgent troca o binário e os argumentos do agente (ex.: após instalar o CLI).
+// O processo atual não é encerrado; chame Restart em seguida para aplicá-los.
+func (c *Client) SetAgent(binaryPath string, args []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.BinaryPath = binaryPath
+	c.cfg.Args = append([]string(nil), args...)
+}
+
+// SetAutoApprovePermissions liga/desliga a aprovação automática de permissões.
+// Com true, todo pedido de permissão (MCP/exec/etc.) é respondido como "allow"
+// sem intervenção do usuário (nível "acesso total").
+func (c *Client) SetAutoApprovePermissions(enabled bool) {
+	c.permsMu.Lock()
+	c.autoApprovePermission = enabled
+	c.permsMu.Unlock()
+}
+
+// autoApproveEnabled informa se a aprovação automática está ligada.
+func (c *Client) autoApproveEnabled() bool {
+	c.permsMu.Lock()
+	defer c.permsMu.Unlock()
+	return c.autoApprovePermission
 }
 
 // getFramer retorna um snapshot do framer atual sob lock. Evita race/nil-panic
@@ -1470,14 +1545,25 @@ func (c *Client) RespondPermission(callID string, allow bool) error {
 		return errors.New("cliente ACP encerrado")
 	}
 	if ok && perm.reqID != nil {
-		// Responde à requisição JSON-RPC enviada pelo agente
-		return framer.Respond(*perm.reqID, map[string]interface{}{
-			"allow":    allow,
-			"outcome":  outcome,
-			"optionId": chosenOptionID,
-		}, nil)
+		// Resposta no formato ACP: outcome é um objeto aninhado.
+		// {"outcome":{"outcome":"selected","optionId":"..."}} ou "cancelled".
+		var result map[string]interface{}
+		if allow {
+			result = map[string]interface{}{
+				"outcome": map[string]interface{}{
+					"outcome":  "selected",
+					"optionId": chosenOptionID,
+				},
+			}
+		} else {
+			result = map[string]interface{}{
+				"outcome": map[string]interface{}{
+					"outcome": "cancelled",
+				},
+			}
+		}
+		return framer.Respond(*perm.reqID, result, nil)
 	}
-
 	// Notificação fallback
 	return framer.Notify("session/permission_response", map[string]interface{}{
 		"callId":   callID,

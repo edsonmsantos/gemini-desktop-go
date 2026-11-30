@@ -11,6 +11,10 @@ import { OnboardingModal } from './components/OnboardingModal'
 import { UpdateBanner } from './components/UpdateBanner'
 import {
   fetchAgentInfo,
+  fetchAgentAuth,
+  loginAgent,
+  AgentNotAuthenticatedError,
+  waitForSessionToken,
   fetchOnboardingStatus,
   fetchModels,
   fetchWorkspaces,
@@ -35,6 +39,7 @@ import {
 } from './api'
 import {
   AgentInfo,
+  AgentAuthStatus,
   BrowserApproval,
   Conversation,
   Message,
@@ -56,6 +61,9 @@ export const App: React.FC = () => {
 
   // Dados do backend
   const [agentInfo, setAgentInfo] = useState<AgentInfo | null>(null)
+  const [agentAuth, setAgentAuth] = useState<AgentAuthStatus | null>(null)
+  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false)
+  const [agentAuthError, setAgentAuthError] = useState<string | null>(null)
   const [models, setModels] = useState<Model[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string>('')
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
@@ -206,11 +214,61 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     }
   }, [])
 
+  // Carrega o estado de autenticação do agente. Falhas de rede não bloqueiam a
+  // UI (mantém o último estado conhecido).
+  const loadAgentAuth = useCallback(async (): Promise<AgentAuthStatus | null> => {
+    try {
+      const status = await fetchAgentAuth()
+      setAgentAuth(status)
+      setAgentAuthError(status.error ?? null)
+      return status
+    } catch {
+      return null
+    }
+  }, [])
+
+  // O agente está deslogado quando a verificação foi concluída e não há credencial.
+  const agentLocked = Boolean(agentAuth?.determined && !agentAuth.authenticated)
+
+  // Inicia o fluxo OAuth e acompanha o resultado até autenticar ou falhar.
+  const handleAgentLogin = useCallback(async () => {
+    if (isLoggingIn) return
+    setIsLoggingIn(true)
+    setAgentAuthError(null)
+    try {
+      const res = await loginAgent()
+      if (res.authenticated) {
+        await loadAgentAuth()
+        return
+      }
+      // O usuário conclui o login no navegador; consulta o backend até refletir.
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 2000))
+        const status = await loadAgentAuth()
+        if (status?.authenticated) {
+          setAgentAuthError(null)
+          return
+        }
+      }
+      setAgentAuthError('O login não foi concluído. Tente novamente.')
+    } catch (err: unknown) {
+      setAgentAuthError(err instanceof Error ? err.message : 'Falha ao iniciar o login')
+    } finally {
+      setIsLoggingIn(false)
+      await loadAgentAuth()
+    }
+  }, [isLoggingIn, loadAgentAuth])
+
   // Carregar dados iniciais do backend
   const loadInitialData = useCallback(async () => {
+    // No Wails o token é injetado após o DOM ficar pronto; esperar evita que a
+    // primeira leva de requisições saia sem autenticação (401 e UI vazia).
+    await waitForSessionToken()
+
     // 1. Info da conta / agente
     const info = await fetchAgentInfo()
     setAgentInfo(info)
+    await loadAgentAuth()
 
     // 2. Modelos
     const modelList = await fetchModels()
@@ -273,6 +331,16 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   useEffect(() => {
     loadInitialData()
   }, [loadInitialData])
+
+  // Mantém o estado de autenticação atualizado (ex.: logout feito fora do app).
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void fetchAgentAuth()
+        .then((status) => setAgentAuth(status))
+        .catch(() => {})
+    }, 15000)
+    return () => window.clearInterval(id)
+  }, [])
 
   // Iniciar e monitorar conexão WebSocket
   useEffect(() => {
@@ -469,6 +537,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   // Regenerar o último turno: trunca o histórico e reenvia o último prompt
   const handleRegenerate = async () => {
     if (!activeConversationId || isStreaming) return
+    if (agentLocked) {
+      setAgentAuthError('Faça login para regenerar respostas do agente.')
+      return
+    }
     try {
       await regenerateConversation(activeConversationId)
       const res = await fetchConversation(activeConversationId)
@@ -488,6 +560,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   // Editar o último prompt do usuário: trunca e reenvia com o novo texto
   const handleEditMessage = async (newText: string) => {
     if (!activeConversationId || isStreaming || !newText.trim()) return
+    if (agentLocked) {
+      setAgentAuthError('Faça login para enviar mensagens ao agente.')
+      return
+    }
     try {
       await regenerateConversation(activeConversationId, newText.trim())
       const res = await fetchConversation(activeConversationId)
@@ -674,6 +750,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     const filesToSend = [...attachedFiles]
     if (!text && filesToSend.length === 0) return
     if (isStreaming) return
+    if (agentLocked) {
+      setAgentAuthError('Faça login para enviar mensagens ao agente.')
+      return
+    }
 
     setPrompt('')
     setAttachedFiles([])
@@ -724,6 +804,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       await sendPrompt(convId, text, filesToSend)
     } catch (err: unknown) {
       setIsStreaming(false)
+      if (err instanceof AgentNotAuthenticatedError) {
+        // O estado local estava defasado: reflete o deslogue na UI.
+        await loadAgentAuth()
+      }
       if (convId) {
         setProcessingConversationIds((prev) => {
           if (!prev.has(convId!)) return prev
@@ -826,6 +910,9 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         workspaces={workspaces}
         selectedCwd={selectedCwd}
         agentInfo={agentInfo}
+        agentAuth={agentAuth}
+        onLogin={handleAgentLogin}
+        loginPending={isLoggingIn}
         theme={theme}
         onToggleTheme={toggleTheme}
         onNewConversation={handleOpenNewConversationModal}
@@ -856,6 +943,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
             onAddFiles={handleAddFiles}
             onRemoveFile={handleRemoveFile}
             cwd={currentCwd}
+            locked={agentLocked}
+            onLogin={handleAgentLogin}
+            loginPending={isLoggingIn}
+            authError={agentAuthError}
           />
         ) : (
           <ChatView
@@ -885,6 +976,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
             onEditMessage={handleEditMessage}
             conversationTitle={activeConversation?.title || ''}
             conversationId={activeConversationId || undefined}
+            locked={agentLocked}
+            onLogin={handleAgentLogin}
+            loginPending={isLoggingIn}
+            authError={agentAuthError}
           />
         )}
       </main>

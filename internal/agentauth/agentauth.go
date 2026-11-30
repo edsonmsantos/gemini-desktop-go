@@ -1,0 +1,128 @@
+// Package agentauth detecta se o agente ACP configurado está autenticado.
+//
+// O Antigravity CLI (agy) persiste a sessão no Windows Credential Manager com
+// o alvo "gemini:antigravity". Quando o usuário faz logout (ou nunca fez
+// login), essa credencial não existe e o agente responde com
+// "You are not logged into Antigravity." — por isso usamos sua presença como
+// sinal de autenticação.
+package agentauth
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// CredentialTarget é o alvo usado pelo agy no Windows Credential Manager.
+const CredentialTarget = "gemini:antigravity"
+
+// Status descreve o estado de autenticação do agente.
+type Status struct {
+	// Determined indica se o estado pôde ser verificado nesta plataforma.
+	// Quando false, a UI não deve bloquear o uso (evita falso negativo).
+	Determined bool `json:"determined"`
+	// Authenticated indica que há credenciais válidas conhecidas.
+	Authenticated bool `json:"authenticated"`
+	// Account é o e-mail associado, quando disponível.
+	Account string `json:"account,omitempty"`
+	// Source descreve de onde o estado foi lido.
+	Source string `json:"source,omitempty"`
+	// CheckedAt é o instante da verificação.
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
+// Detect inspeciona o binário do agente configurado e devolve o estado de
+// autenticação. Comandos desconhecidos retornam Determined=false.
+func Detect(agentBinary string) Status {
+	now := time.Now()
+
+	switch normalize(agentBinary) {
+	case "agy":
+		account, ok, supported := readCredential(CredentialTarget)
+		if !supported {
+			// Plataforma sem leitura de keyring: se houver credencial OAuth do
+			// Gemini CLI, usa como pista; caso contrário, não bloqueia.
+			if account, ok := readOAuthCredential(); ok {
+				return Status{Determined: true, Authenticated: true, Account: account, Source: "oauth-file", CheckedAt: now}
+			}
+			return Status{Determined: false, Source: "credential-manager", CheckedAt: now}
+		}
+		if ok {
+			return Status{Determined: true, Authenticated: true, Account: account, Source: "credential-manager", CheckedAt: now}
+		}
+		if envAPIKey() != "" {
+			return Status{Determined: true, Authenticated: true, Source: "api-key", CheckedAt: now}
+		}
+		return Status{Determined: true, Authenticated: false, Source: "credential-manager", CheckedAt: now}
+
+	case "gemini":
+		if account, ok := readOAuthCredential(); ok {
+			return Status{Determined: true, Authenticated: true, Account: account, Source: "oauth-file", CheckedAt: now}
+		}
+		if envAPIKey() != "" {
+			return Status{Determined: true, Authenticated: true, Source: "api-key", CheckedAt: now}
+		}
+		return Status{Determined: true, Authenticated: false, Source: "oauth-file", CheckedAt: now}
+	}
+
+	return Status{Determined: false, Source: "unknown", CheckedAt: now}
+}
+
+// normalize reconhece "agy", "agy.exe", "GEMINI.CMD", caminhos absolutos, etc.
+func normalize(binaryPath string) string {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(binaryPath)))
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base
+}
+
+func envAPIKey() string {
+	for _, key := range []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTIGRAVITY_API_KEY"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// readOAuthCredential tenta ler ~/.gemini/oauth_creds.json (Gemini CLI).
+func readOAuthCredential() (string, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", false
+	}
+	path := filepath.Join(home, ".gemini", "oauth_creds.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	var creds struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(creds.RefreshToken) == "" && strings.TrimSpace(creds.AccessToken) == "" {
+		return "", false
+	}
+	return readGoogleAccount(home), true
+}
+
+// readGoogleAccount lê o e-mail ativo em ~/.gemini/google_accounts.json.
+func readGoogleAccount(home string) string {
+	data, err := os.ReadFile(filepath.Join(home, ".gemini", "google_accounts.json"))
+	if err != nil {
+		return ""
+	}
+	var parsed struct {
+		Active string `json:"active"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Active)
+}

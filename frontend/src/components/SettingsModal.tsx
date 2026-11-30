@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { CloseIcon, GlobeIcon, RefreshIcon, SpinnerIcon } from './icons'
-import { DiagnosticsInfo, MCPServer, SavedPrompt, Skill, WorkspaceInstructionFile } from '../types'
+import { ChangedFile, DiagnosticsInfo, MCPServer, SavedPrompt, Skill, WorkspaceInstructionFile } from '../types'
 import {
   fetchMCPServers,
   fetchSkills,
@@ -15,9 +15,23 @@ import {
   saveWorkspaceInstructionFile,
   fetchDiagnostics,
   checkUpdaterNow,
-  revealLogsFolder
+  revealLogsFolder,
+  fetchChangedFiles,
+  fetchFileDiff,
+  openInEditor
 } from '../api'
 import { BrowserSetupWizard } from './BrowserSetupWizard'
+import { DiffViewer } from './DiffViewer'
+
+// Cor do rótulo de status do git (M=modificado, A=adicionado, D=removido, ?=novo).
+function statusColor(status: string): string {
+  const s = (status || '').trim()
+  if (s.includes('?')) return 'var(--status-completed)'
+  if (s.includes('A')) return 'var(--status-completed)'
+  if (s.includes('D')) return 'var(--status-failed)'
+  if (s.includes('R') || s.includes('C')) return 'var(--accent-blue)'
+  return 'var(--status-progress)'
+}
 
 interface SettingsModalProps {
   isOpen: boolean
@@ -50,6 +64,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null)
   const [revealingLogs, setRevealingLogs] = useState<boolean>(false)
 
+  // Tipo de execução padrão ("ask" pergunta sempre | "full" acesso completo | "total" acesso total)
+  const [executionMode, setExecutionMode] = useState<'ask' | 'full' | 'total'>('ask')
+  const [isSavingExecutionMode, setIsSavingExecutionMode] = useState<boolean>(false)
+
   // Diagnóstico
   const [diagnosticsInfo, setDiagnosticsInfo] = useState<DiagnosticsInfo | null>(null)
   const [isLoadingDiagnostics, setIsLoadingDiagnostics] = useState<boolean>(false)
@@ -63,12 +81,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isSavingInstruction, setIsSavingInstruction] = useState<boolean>(false)
   const [instructionToast, setInstructionToast] = useState<string | null>(null)
 
+  // Arquivos modificados + diff (modo desenvolvedor)
+  const [changedFiles, setChangedFiles] = useState<ChangedFile[]>([])
+  const [changedFilesAvailable, setChangedFilesAvailable] = useState<boolean>(true)
+  const [changedFilesReason, setChangedFilesReason] = useState<string | null>(null)
+  const [isLoadingChangedFiles, setIsLoadingChangedFiles] = useState<boolean>(false)
+  const [changedFilesError, setChangedFilesError] = useState<string | null>(null)
+  const [selectedFile, setSelectedFile] = useState<string | null>(null)
+  const [fileDiff, setFileDiff] = useState<{ oldText: string; newText: string } | null>(null)
+  const [isLoadingDiff, setIsLoadingDiff] = useState<boolean>(false)
+  const [editorError, setEditorError] = useState<string | null>(null)
+
   // Carrega configuração de runtime (DeveloperMode e UpdateChannel)
   const loadDevConfig = useCallback(async () => {
     try {
       const cfg = await getRuntimeConfig()
       setIsDeveloperMode(Boolean(cfg.developerMode))
       setUpdateChannel(cfg.updateChannel || 'stable')
+      setExecutionMode(
+        cfg.defaultExecutionMode === 'full' ? 'full'
+          : cfg.defaultExecutionMode === 'total' ? 'total'
+          : 'ask'
+      )
     } catch {
       // Ignora silenciosamente se o endpoint falhar
     }
@@ -94,6 +128,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       console.error('Falha ao alternar modo desenvolvedor:', err)
     } finally {
       setIsSavingDevConfig(false)
+    }
+  }
+
+  // Define o tipo de execução padrão para novas conversas
+  const handleChangeExecutionMode = async (mode: 'ask' | 'full' | 'total') => {
+    if (mode === executionMode || isSavingExecutionMode) return
+    setIsSavingExecutionMode(true)
+    try {
+      await updateRuntimeConfig({ defaultExecutionMode: mode })
+      setExecutionMode(mode)
+    } catch (err) {
+      console.error('Falha ao atualizar tipo de execução:', err)
+    } finally {
+      setIsSavingExecutionMode(false)
     }
   }
 
@@ -165,12 +213,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }
 
+  // Lista os arquivos modificados do workspace (git status)
+  const loadChangedFiles = useCallback(async () => {
+    setIsLoadingChangedFiles(true)
+    setChangedFilesError(null)
+    try {
+      const res = await fetchChangedFiles(cwd)
+      setChangedFiles(res.files ?? [])
+      setChangedFilesAvailable(Boolean(res.available))
+      setChangedFilesReason(res.reason ?? null)
+      // Seleciona o primeiro arquivo automaticamente para já mostrar o diff.
+      if (res.files && res.files.length > 0) {
+        setSelectedFile(res.files[0].path)
+      } else {
+        setSelectedFile(null)
+        setFileDiff(null)
+      }
+    } catch (err) {
+      setChangedFilesError(err instanceof Error ? err.message : 'Falha ao listar arquivos')
+      setChangedFiles([])
+    } finally {
+      setIsLoadingChangedFiles(false)
+    }
+  }, [cwd])
+
+  // Abre o diff de um arquivo da lista
+  const openFileDiff = useCallback(
+    async (path: string) => {
+      setIsLoadingDiff(true)
+      setFileDiff(null)
+      try {
+        const res = await fetchFileDiff(path, cwd)
+        setFileDiff({ oldText: res.oldText, newText: res.newText })
+      } catch {
+        setFileDiff(null)
+      } finally {
+        setIsLoadingDiff(false)
+      }
+    },
+    [cwd]
+  )
+
+  // Abre um caminho (arquivo ou pasta) no VS Code
+  const handleOpenInEditor = useCallback(async (path: string) => {
+    setEditorError(null)
+    try {
+      await openInEditor(path)
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Falha ao abrir no VS Code')
+    }
+  }, [])
+
   useEffect(() => {
     if (isOpen && activeTab === 'developer') {
       loadDiagnostics()
       loadWorkspaceInstruction()
+      loadChangedFiles()
     }
-  }, [isOpen, activeTab, loadDiagnostics, loadWorkspaceInstruction])
+  }, [isOpen, activeTab, loadDiagnostics, loadWorkspaceInstruction, loadChangedFiles])
+
+  // Sempre que o arquivo selecionado mudar, carrega o diff.
+  useEffect(() => {
+    if (activeTab !== 'developer' || !selectedFile) return
+    void openFileDiff(selectedFile)
+  }, [activeTab, selectedFile, openFileDiff])
 
   useEffect(() => {
     if (isOpen && initialTab) {
@@ -657,6 +763,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Alternar para {theme === 'dark' ? 'Claro' : 'Escuro'}
                 </button>
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Tipo de Execução do Agente
+              </label>
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {([
+                  {
+                    id: 'ask' as const,
+                    title: 'Perguntar sempre',
+                    desc: 'O agente pede sua autorização antes de editar arquivos e rodar comandos.'
+                  },
+                  {
+                    id: 'full' as const,
+                    title: 'Acesso completo',
+                    desc: 'Aprova edições e comandos seguros automaticamente; ainda pergunta antes de ações irreversíveis.'
+                  },
+                  {
+                    id: 'total' as const,
+                    title: 'Acesso total',
+                    desc: 'Aceita automaticamente TODA solicitação de permissão (inclui ferramentas MCP), sem perguntar. Use com cautela.'
+                  }
+                ]).map((opt) => {
+                  const selected = executionMode === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleChangeExecutionMode(opt.id)}
+                      disabled={isSavingExecutionMode}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 10,
+                        textAlign: 'left',
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        backgroundColor: selected ? 'rgba(66, 133, 244, 0.08)' : 'var(--bg-sidebar)',
+                        border: `1.5px solid ${selected ? 'var(--accent-blue)' : 'var(--border-subtle)'}`,
+                        cursor: isSavingExecutionMode ? 'wait' : 'pointer',
+                        transition: 'border-color 0.15s, background 0.15s'
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 16,
+                          height: 16,
+                          marginTop: 2,
+                          borderRadius: '50%',
+                          border: `2px solid ${selected ? 'var(--accent-blue)' : 'var(--border-card)'}`,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0
+                        }}
+                      >
+                        {selected && (
+                          <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: 'var(--accent-blue)' }} />
+                        )}
+                      </span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{opt.title}</span>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>{opt.desc}</span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6, lineHeight: 1.4 }}>
+                Padrão para novas conversas. O seletor na barra de mensagem pode ajustar cada conversa individualmente.
               </div>
             </div>
 
@@ -1607,6 +1785,189 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 )}
               </div>
+            </div>
+
+            {/* Seção: Arquivos modificados + diff + abrir no VS Code */}
+            <div style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Arquivos Modificados
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, fontFamily: 'var(--font-mono)' }}>
+                    {cwd || 'Workspace padrão'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => cwd && handleOpenInEditor(cwd)}
+                    disabled={!cwd}
+                    title="Abrir a pasta do workspace no VS Code"
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 6,
+                      backgroundColor: 'var(--bg-pill)',
+                      border: '1px solid var(--border-card)',
+                      color: 'var(--text-primary)',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: cwd ? 'pointer' : 'not-allowed',
+                      opacity: cwd ? 1 : 0.6
+                    }}
+                  >
+                    Abrir pasta no VS Code
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadChangedFiles()}
+                    disabled={isLoadingChangedFiles}
+                    title="Atualizar lista"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '5px 12px',
+                      borderRadius: 6,
+                      backgroundColor: 'var(--bg-pill)',
+                      border: '1px solid var(--border-card)',
+                      color: 'var(--text-primary)',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: isLoadingChangedFiles ? 'wait' : 'pointer'
+                    }}
+                  >
+                    {isLoadingChangedFiles ? <SpinnerIcon size={12} /> : <RefreshIcon size={12} />}
+                    Atualizar
+                  </button>
+                </div>
+              </div>
+
+              {editorError && (
+                <div style={{ fontSize: 12, color: 'var(--status-failed)', lineHeight: 1.4 }}>{editorError}</div>
+              )}
+
+              {changedFilesError && (
+                <div style={{ fontSize: 12, color: 'var(--status-failed)' }}>{changedFilesError}</div>
+              )}
+
+              {!isLoadingChangedFiles && !changedFilesAvailable && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                  {changedFilesReason || 'Não foi possível listar arquivos modificados.'}
+                </div>
+              )}
+
+              {changedFilesAvailable && !isLoadingChangedFiles && changedFiles.length === 0 && !changedFilesError && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  Nenhum arquivo modificado no workspace.
+                </div>
+              )}
+
+              {changedFiles.length > 0 && (
+                <div style={{ display: 'flex', gap: 12, minHeight: 0 }}>
+                  {/* Lista de arquivos */}
+                  <div style={{ width: 220, flexShrink: 0, maxHeight: 260, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {changedFiles.map((f) => {
+                      const active = selectedFile === f.path
+                      return (
+                        <button
+                          key={f.path}
+                          type="button"
+                          onClick={() => setSelectedFile(f.path)}
+                          title={f.path}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '5px 8px',
+                            borderRadius: 6,
+                            textAlign: 'left',
+                            backgroundColor: active ? 'var(--bg-pill-hover)' : 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            minWidth: 0
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: 10,
+                              fontWeight: 700,
+                              color: statusColor(f.status),
+                              flexShrink: 0
+                            }}
+                          >
+                            {f.status || '·'}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 12,
+                              color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {f.path}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Diff do arquivo selecionado */}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    {selectedFile && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontFamily: 'var(--font-mono)',
+                            color: 'var(--text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap'
+                          }}
+                          title={selectedFile}
+                        >
+                          {selectedFile}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInEditor(`${cwd}/${selectedFile}`.replace(/\\/g, '/'))}
+                          style={{
+                            padding: '3px 10px',
+                            borderRadius: 6,
+                            backgroundColor: 'transparent',
+                            border: '1px solid var(--border-card)',
+                            color: 'var(--accent-blue)',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            flexShrink: 0
+                          }}
+                        >
+                          Abrir no VS Code
+                        </button>
+                      </div>
+                    )}
+                    {isLoadingDiff ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+                        <SpinnerIcon size={14} /> Carregando diff...
+                      </div>
+                    ) : fileDiff ? (
+                      <DiffViewer
+                        oldString={fileDiff.oldText}
+                        newString={fileDiff.newText}
+                        filePath={selectedFile || undefined}
+                        maxHeight={220}
+                      />
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Selecione um arquivo.</div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Seção 3: Editor de GEMINI.md / AGENTS.md */}

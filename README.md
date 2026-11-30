@@ -66,6 +66,34 @@ chmod +x install.sh
 - O executável pré-compilado para Windows (`geminidesktop-go.exe`) é distribuído diretamente pelo endpoint do servidor de atualizações na VPS:
   - `GET https://gemini.stivetec.com/api/latest?app=geminidesktop&os=windows&arch=amd64`
 - O cliente Windows possui o mesmo sistema nativo de auto-atualização in-place (`--update-apply`) com rotação de backup, verificação SHA-256 e rollback de integridade.
+- **Instalador (`GeminiDesktop-Setup-<versão>.exe`)**: gerado com Inno Setup 6, instala **por usuário** em `%LOCALAPPDATA%\Programs\Gemini Desktop` (sem admin/UAC), cria atalhos no Menu Iniciar (e opcionalmente na Área de Trabalho), registra desinstalador e verifica/instala o **WebView2 Runtime** automaticamente quando ausente.
+- **Primeira execução**: o onboarding detecta o agente ACP e, se o `agy` não estiver instalado, oferece **instalação automática** do Antigravity CLI (~235 MB, per-user em `%LOCALAPPDATA%\agy\bin`, SHA-512 verificado, sem admin e sem Node.js). A autenticação Google continua interativa (`agy auth login` ou o fluxo OAuth do agente). Enquanto o agente não estiver instalado, o onboarding **não permite avançar, pular ou fechar** — sem ele o app não funciona.
+
+> [!IMPORTANT]
+> A instalação é **per-user de propósito**. O auto-update substitui o `.exe` no diretório de instalação; em `Program Files` isso exigiria elevação a cada atualização e quebraria o fluxo silencioso atual.
+
+#### Gerando o instalador (máquina Windows)
+
+```powershell
+# Requisitos: Go, Wails CLI e Inno Setup 6.3+ (ou 7)
+winget install -e --id JRSoftware.InnoSetup
+
+# Compila o binário e empacota o instalador
+.\scripts\build-windows-installer.ps1
+
+# Ou reaproveita um build\bin\geminidesktop-go.exe já existente
+.\scripts\build-windows-installer.ps1 -SkipBuild
+```
+
+O artefato sai em `build\bin\GeminiDesktop-Setup-<versão>.exe` com SHA-256 exibido no final.
+
+#### Assinatura de código (opcional, remove o aviso do SmartScreen)
+
+```powershell
+.\scripts\build-windows-installer.ps1 -Sign -SignCommand '"C:\caminho\signtool.exe" sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f'
+```
+
+O script assina o `.exe` e passa o mesmo comando ao Inno (`SignTool` + `SignedUninstaller=yes`). O desinstalador preserva `%USERPROFILE%\.geminidesktop` e `%APPDATA%\geminidesktop` por padrão e só os apaga se você confirmar.
 
 ---
 
@@ -142,6 +170,7 @@ Verifique e assegure os pré-requisitos antes da execução:
   - O GeminiDesktop atua como cliente ACP e precisa de um executável ACP no `PATH`.
   - Preferencial: **Antigravity CLI (`agy`)** — verifique se `which agy` retorna um caminho válido e se o usuário está logado (`agy` responde a comandos).
   - Alternativa: **Gemini CLI (`gemini`)** — via `npm install -g @google/gemini-cli`.
+  - No Windows, o onboarding do Gemini Desktop instala o `agy` automaticamente (botão **"Instalar automaticamente"** no diagnóstico), sem exigir Node.js.
 
 ### 2. Instalação Automatizada (Não-Interativa)
 O script de instalação é 100% não-interativo e seguro para automações de agentes:

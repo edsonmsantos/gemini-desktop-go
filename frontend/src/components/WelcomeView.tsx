@@ -18,6 +18,10 @@ interface WelcomeViewProps {
   onAddFiles?: (files: string[]) => void
   onRemoveFile?: (index: number) => void
   cwd?: string
+  locked?: boolean
+  onLogin?: () => void
+  loginPending?: boolean
+  authError?: string | null
 }
 
 export const WelcomeView: React.FC<WelcomeViewProps> = ({
@@ -35,7 +39,11 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
   files = [],
   onAddFiles,
   onRemoveFile,
-  cwd
+  cwd,
+  locked,
+  onLogin,
+  loginPending,
+  authError
 }) => {
   return (
     <div
@@ -107,6 +115,10 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
             onAddFiles={onAddFiles}
             onRemoveFile={onRemoveFile}
             cwd={cwd}
+            locked={locked}
+            onLogin={onLogin}
+            loginPending={loginPending}
+            authError={authError}
           />
         </div>
       </div>

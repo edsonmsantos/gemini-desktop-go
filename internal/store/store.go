@@ -177,6 +177,18 @@ func (s *Store) migrate() error {
 		if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (2);`); err != nil {
 			return fmt.Errorf("falha ao atualizar schema_version: %w", err)
 		}
+		currentVersion = 2
+	}
+
+	if currentVersion < 3 {
+		// Pedidos de permissão são efêmeros e não devem ficar no histórico:
+		// cards estáticos "pendurados" apareciam após recarregar a conversa.
+		if _, err := s.db.Exec(`DELETE FROM messages WHERE role = 'permission';`); err != nil {
+			return fmt.Errorf("falha ao limpar mensagens de permissão antigas: %w", err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (3);`); err != nil {
+			return fmt.Errorf("falha ao atualizar schema_version: %w", err)
+		}
 	}
 
 	return nil

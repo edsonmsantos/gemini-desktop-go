@@ -24,6 +24,7 @@ import (
 	"geminidesktop-go/internal/bridge"
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/logger"
+	"geminidesktop-go/internal/mcpserver"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/updater"
@@ -78,6 +79,23 @@ func NewApp() *App {
 
 // Quit encerra a aplicação completamente (sobrepondo o HideWindowOnClose)
 func (a *App) Quit() {
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+}
+
+// trayQuit encerra completamente a partir do menu da bandeja. Agenda a
+// remoção do ícone fora do callback do tray (evita deadlock no loop nativo) e
+// solicita o encerramento do Wails, que dispara o shutdown e fecha servidor,
+// agente, bridge e store.
+func (a *App) trayQuit() {
+	go func() {
+		if a.trayStop != nil {
+			stop := a.trayStop
+			a.trayStop = nil
+			stop()
+		}
+	}()
 	if a.ctx != nil {
 		wailsRuntime.Quit(a.ctx)
 	}
@@ -333,7 +351,6 @@ func (a *App) RevealArtifact(path string) string {
 // startup é chamado quando a janela desktop do Wails é inicializada
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-
 	cfg, err := config.LoadOrInit("")
 	if err != nil {
 		cfg = config.DefaultConfig()
@@ -380,6 +397,10 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.server.SetDeveloperMode(cfg.IsDeveloperMode())
 	a.server.SetUpdateChannel(cfg.GetUpdateChannel())
+	a.server.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
+
+	// Garante que o agy conheça o browser-bridge como MCP stdio (idempotente).
+	go a.server.EnsureBrowserBridgeMCP()
 
 	// Gera token efêmero de autorização para a sessão da aplicação
 	sessionToken := server.GenerateSessionToken()
@@ -412,58 +433,77 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}()
 
-	// Injetar variável no window do Webview com a porta real e token de sessão
+	// Injetar variável no window do Webview com a porta real e token de sessão.
+	// Feito também em OnDomReady (abaixo) porque neste ponto a página pode
+	// ainda não existir; o React monta após o DOM pronto.
 	injectJS := config.FormatInjectJSWithToken(a.port, sessionToken)
 	wailsRuntime.WindowExecJS(ctx, injectJS)
 
-	// Inicia integração com a bandeja do sistema (System Tray) em segundo plano
-	startTray, stopTray := systray.RunWithExternalLoop(func() {
-		iconBytes := a.getTrayIcon()
-		if len(iconBytes) > 0 {
-			systray.SetIcon(iconBytes)
-		}
-		systray.SetTitle("Gemini Desktop")
-		systray.SetTooltip("Gemini Desktop (ACP & Browser Bridge)")
+	// Inicia integração com a bandeja do sistema (System Tray) em segundo plano.
+	// Comportamento esperado:
+	//   - clique esquerdo no ícone  -> restaura/traz a janela para frente
+	//   - clique direito no ícone   -> abre o menu (com "Sair completamente")
+	//
+	// IMPORTANTE (Windows): a janela Win32 da bandeja tem afinidade de thread.
+	// Criar a janela (Register) e bombear mensagens (nativeStart/loop) precisam
+	// ocorrer NA MESMA thread travada, senão os cliques WM_*BUTTONUP nunca
+	// chegam ao wndProc. Por isso todo o ciclo roda dentro de uma goroutine
+	// com runtime.LockOSThread.
+	go func() {
+		stdRuntime.LockOSThread()
+		startTray, stopTray := systray.RunWithExternalLoop(func() {
+			iconBytes := a.getTrayIcon()
+			if len(iconBytes) > 0 {
+				systray.SetIcon(iconBytes)
+				log.Printf("[Tray] ícone definido (%d bytes)", len(iconBytes))
+			} else {
+				log.Printf("[Tray] aviso: nenhum ícone de bandeja disponível")
+			}
+			systray.SetTitle("Gemini Desktop")
+			systray.SetTooltip("Gemini Desktop (ACP & Browser Bridge)")
 
-		mShow := systray.AddMenuItem("Abrir Gemini Desktop", "Exibir janela principal")
-		systray.AddSeparator()
-		bridgePort := 9223
-		if a.cfg != nil && a.cfg.GetBrowserBridgePort() > 0 {
-			bridgePort = a.cfg.GetBrowserBridgePort()
-		}
-		mBrowser := systray.AddMenuItem(fmt.Sprintf("Navegador: Ativo (Porta %d)", bridgePort), "Ponte do navegador ativa em background")
-		mBrowser.Disable()
-		systray.AddSeparator()
-		mQuit := systray.AddMenuItem("Sair do Gemini Desktop", "Encerrar aplicação e todos os serviços")
-
-		systray.SetOnTapped(func() {
-			if a.ctx != nil {
+			// Ação de restauração reutilizada pelo ícone e pelo item do menu.
+			showWindow := func() {
+				log.Printf("[Tray] restauração solicitada (janela)")
+				if a.ctx == nil {
+					return
+				}
 				wailsRuntime.WindowShow(a.ctx)
 				wailsRuntime.WindowUnminimise(a.ctx)
 			}
-		})
 
-		go func() {
-			for {
-				select {
-				case <-mShow.ClickedCh:
-					if a.ctx != nil {
-						wailsRuntime.WindowShow(a.ctx)
-						wailsRuntime.WindowUnminimise(a.ctx)
-					}
-				case <-mQuit.ClickedCh:
-					log.Printf("[Tray] Usuário solicitou encerramento via menu da bandeja.")
-					if a.ctx != nil {
-						wailsRuntime.Quit(a.ctx)
+			mShow := systray.AddMenuItem("Abrir Gemini Desktop", "Restaurar e exibir a janela principal")
+			systray.AddSeparator()
+			bridgePort := 9223
+			if a.cfg != nil && a.cfg.GetBrowserBridgePort() > 0 {
+				bridgePort = a.cfg.GetBrowserBridgePort()
+			}
+			mBrowser := systray.AddMenuItem(fmt.Sprintf("Navegador: Ativo (Porta %d)", bridgePort), "Ponte do navegador ativa em background")
+			mBrowser.Disable()
+			systray.AddSeparator()
+			mQuit := systray.AddMenuItem("Sair completamente", "Encerrar a aplicação e todos os serviços")
+
+			// Clique esquerdo no ícone: restaura a janela.
+			systray.SetOnTapped(showWindow)
+
+			go func() {
+				for {
+					select {
+					case <-mShow.ClickedCh:
+						showWindow()
+					case <-mQuit.ClickedCh:
+						log.Printf("[Tray] Usuário solicitou encerramento via menu da bandeja.")
+						a.trayQuit()
+						return
 					}
 				}
-			}
-		}()
-	}, func() {
-		// onExit
-	})
-	startTray()
-	a.trayStop = stopTray
+			}()
+		}, func() {
+			// onExit: libera o tray quando a aplicação encerra.
+		})
+		a.trayStop = stopTray
+		startTray() // bloqueia (bombeia o loop) nesta thread travada
+	}()
 
 	if self, err := updater.SelfPath(); err == nil {
 		updater.DeleteStaleBackup(self)
@@ -556,6 +596,17 @@ func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
 	return info, nil
 }
 
+// domReady é chamado quando o DOM do Webview está pronto. Reinjeta a
+// configuração/token porque o startup roda antes da página existir.
+func (a *App) domReady(ctx context.Context) {
+	if a.port <= 0 || a.sessionToken == "" {
+		return
+	}
+	injectJS := config.FormatInjectJSWithToken(a.port, a.sessionToken)
+	wailsRuntime.WindowExecJS(ctx, injectJS)
+	log.Printf("[Wails] token/config injetados no DOM (porta %d)", a.port)
+}
+
 // shutdown limpa os recursos ao fechar a janela
 func (a *App) shutdown(ctx context.Context) {
 	if a.trayStop != nil {
@@ -582,6 +633,13 @@ func init() {
 }
 
 func main() {
+	// Subcomando MCP stdio: expõe o browser-bridge ao agy sem abrir a GUI.
+	// (agy mcp add browser-bridge <este-exe> mcp-bridge)
+	if len(os.Args) > 1 && os.Args[1] == "mcp-bridge" {
+		mcpserver.Run(os.Args[2:])
+		return
+	}
+
 	// Inicialização de logs persistentes em arquivo e console
 	if _, err := logger.Init(updater.AppVersion); err != nil {
 		log.Printf("[logger] aviso: falha ao inicializar logging em arquivo: %v", err)
@@ -628,6 +686,7 @@ func main() {
 			Icon: appIcon,
 		},
 		OnStartup:  app.startup,
+		OnDomReady: app.domReady,
 		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,

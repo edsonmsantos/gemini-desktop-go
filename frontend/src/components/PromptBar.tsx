@@ -24,6 +24,11 @@ interface PromptBarProps {
   onRemoveFile?: (index: number) => void
   placeholder?: string
   cwd?: string
+  /** Bloqueia o envio enquanto o agente ACP estiver deslogado. */
+  locked?: boolean
+  onLogin?: () => void
+  loginPending?: boolean
+  authError?: string | null
 }
 
 function getBasename(path: string): string {
@@ -127,7 +132,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   onAddFiles,
   onRemoveFile,
   placeholder = 'Peça ao Gemini',
-  cwd
+  cwd,
+  locked = false,
+  onLogin,
+  loginPending = false,
+  authError = null
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const paletteRef = useRef<HTMLDivElement>(null)
@@ -343,7 +352,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     })
   }
 
-  const canSend = (prompt.trim().length > 0 || files.length > 0) && !isStreaming
+  const canSend = (prompt.trim().length > 0 || files.length > 0) && !isStreaming && !locked
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     handlePasteKeyDown(e)
@@ -841,11 +850,60 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         </div>
       )}
 
+      {/* Aviso de bloqueio: agente ACP deslogado */}
+      {locked && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            marginBottom: 8,
+            padding: '8px 12px',
+            borderRadius: 12,
+            backgroundColor: 'rgba(234, 67, 53, 0.12)',
+            border: '1px solid var(--status-failed)',
+            color: 'var(--text-primary)',
+            fontSize: 13,
+            lineHeight: 1.4
+          }}
+        >
+          <span style={{ fontSize: 16, lineHeight: 1, flexShrink: 0 }}>🔒</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
+            <span style={{ fontWeight: 500 }}>Faça login para usar o agente</span>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {authError || 'O agente está deslogado da sua conta Google. Conecte-se para conversar.'}
+            </span>
+          </div>
+          {onLogin && (
+            <button
+              type="button"
+              onClick={onLogin}
+              disabled={loginPending}
+              style={{
+                padding: '6px 14px',
+                borderRadius: 8,
+                border: 'none',
+                backgroundColor: 'var(--accent-blue)',
+                color: '#ffffff',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: loginPending ? 'wait' : 'pointer',
+                opacity: loginPending ? 0.7 : 1,
+                flexShrink: 0
+              }}
+            >
+              {loginPending ? 'Aguardando...' : 'Entrar com Google'}
+            </button>
+          )}
+        </div>
+      )}
+
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
         {/* Botão Colar imagem da clipboard (fallback nativo do WebKitGTK) */}
         <button
           type="button"
           onClick={handlePasteButtonClick}
+          disabled={locked}
           title="Colar imagem da clipboard (print)"
           style={{
             display: 'flex',
@@ -869,8 +927,8 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         <button
           type="button"
           onClick={handleSelectFilesClick}
-          disabled={!hasNativePicker}
-          title={hasNativePicker ? 'Anexar arquivos' : 'Disponível no app desktop'}
+          disabled={!hasNativePicker || locked}
+          title={locked ? 'Faça login para anexar arquivos' : hasNativePicker ? 'Anexar arquivos' : 'Disponível no app desktop'}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -878,20 +936,20 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             width: 32,
             height: 32,
             borderRadius: '50%',
-            color: hasNativePicker ? 'var(--text-primary)' : 'var(--text-disabled)',
-            backgroundColor: hasNativePicker ? 'var(--bg-pill)' : 'transparent',
+            color: hasNativePicker && !locked ? 'var(--text-primary)' : 'var(--text-disabled)',
+            backgroundColor: hasNativePicker && !locked ? 'var(--bg-pill)' : 'transparent',
             marginTop: 2,
             flexShrink: 0,
-            cursor: hasNativePicker ? 'pointer' : 'default',
+            cursor: hasNativePicker && !locked ? 'pointer' : 'default',
             transition: 'background 0.15s, color 0.15s'
           }}
           onMouseEnter={(e) => {
-            if (hasNativePicker) {
+            if (hasNativePicker && !locked) {
               e.currentTarget.style.backgroundColor = 'var(--bg-pill-hover)'
             }
           }}
           onMouseLeave={(e) => {
-            if (hasNativePicker) {
+            if (hasNativePicker && !locked) {
               e.currentTarget.style.backgroundColor = 'var(--bg-pill)'
             }
           }}
@@ -903,6 +961,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         <textarea
           ref={textareaRef}
           value={prompt}
+          disabled={locked}
           onChange={(e) => {
             onChangePrompt(e.target.value)
             if (!isPastingRef.current) {
@@ -929,7 +988,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder={placeholder}
+          placeholder={locked ? 'Faça login para conversar com o agente' : placeholder}
           rows={1}
           style={{
             flex: 1,
@@ -939,7 +998,8 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             lineHeight: 1.5,
             maxHeight: 200,
             padding: '6px 2px',
-            color: 'var(--text-primary)'
+            color: locked ? 'var(--text-muted)' : 'var(--text-primary)',
+            cursor: locked ? 'not-allowed' : 'text'
           }}
         />
       </div>

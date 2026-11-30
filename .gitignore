@@ -2,9 +2,11 @@
 build/*
 !build/appicon.png
 !build/linux/
+!build/windows/
 frontend/dist/
 dist/
 *.exe
+*.syso
 *.test
 
 # Dependencies

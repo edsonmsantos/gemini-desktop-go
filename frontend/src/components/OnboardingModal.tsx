@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { CloseIcon, RefreshIcon, SpinnerIcon } from './icons'
 import { DiagnosticsInfo } from '../types'
-import { fetchDiagnostics, markOnboardingDone } from '../api'
+import { fetchDiagnostics, installAgent, loginAgent, markOnboardingDone } from '../api'
 import { BrowserSetupWizard } from './BrowserSetupWizard'
 
 interface OnboardingModalProps {
@@ -16,6 +16,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null)
   const [selectedAgent, setSelectedAgent] = useState<'agy' | 'gemini'>('agy')
   const [isFinishing, setIsFinishing] = useState<boolean>(false)
+  const [isInstalling, setIsInstalling] = useState<boolean>(false)
+  const [installError, setInstallError] = useState<string | null>(null)
+  const [installNote, setInstallNote] = useState<string | null>(null)
+  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false)
+  const [loginError, setLoginError] = useState<string | null>(null)
 
   const loadDiagnostics = useCallback(async () => {
     setIsLoadingDiagnostics(true)
@@ -42,7 +47,71 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     }
   }, [isOpen, loadDiagnostics])
 
+  // Sem o agente ACP o app não consegue conversar: enquanto o diagnóstico
+  // confirmar que ele não existe, o onboarding não pode ser fechado/pulado.
+  const agentMissing = diagnostics !== null && !diagnostics.agentFound
+  // Bloqueio efetivo: também vale enquanto o diagnóstico ainda não respondeu.
+  // Se o próprio diagnóstico falhar, liberamos para não prender o usuário.
+  const mustInstall = !diagnosticsError && !diagnostics?.agentFound
+  // Agente instalado mas deslogado: verificação conclusiva e sem credencial.
+  const mustLogin = !diagnosticsError && diagnostics?.agentAuthDetermined === true && !diagnostics?.agentAuthenticated
+  const mustResolve = mustInstall || mustLogin
+
+  useEffect(() => {
+    if (mustResolve && currentStep !== 1) {
+      setCurrentStep(1)
+    }
+  }, [mustResolve, currentStep])
+
+  const handleInstallAgent = async () => {
+    if (isInstalling) return
+    setIsInstalling(true)
+    setInstallError(null)
+    setInstallNote(null)
+    try {
+      const result = await installAgent()
+      setInstallNote(
+        result.version
+          ? `Antigravity CLI ${result.version} instalado e ativado.`
+          : 'Agente instalado e ativado.'
+      )
+    } catch (err: unknown) {
+      setInstallError(err instanceof Error ? err.message : 'Falha ao instalar o agente')
+    } finally {
+      setIsInstalling(false)
+      await loadDiagnostics()
+    }
+  }
+
+  const handleLogin = async () => {
+    if (isLoggingIn) return
+    setIsLoggingIn(true)
+    setLoginError(null)
+    try {
+      const res = await loginAgent()
+      if (!res.authenticated) {
+        // O login acontece no navegador; acompanha o diagnóstico até refletir.
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 2000))
+          const data = await fetchDiagnostics()
+          setDiagnostics(data)
+          if (data.agentAuthenticated) return
+        }
+        setLoginError('O login não foi concluído. Tente novamente.')
+      }
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : 'Falha ao iniciar o login')
+    } finally {
+      setIsLoggingIn(false)
+      await loadDiagnostics()
+    }
+  }
+
   const handleFinish = async () => {
+    if (mustResolve) {
+      setCurrentStep(1)
+      return
+    }
     if (isFinishing) return
     setIsFinishing(true)
     try {
@@ -56,6 +125,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   }
 
   const handleNext = () => {
+    if (mustResolve) {
+      setCurrentStep(1)
+      return
+    }
     if (currentStep < 4) {
       setCurrentStep((prev) => prev + 1)
     } else {
@@ -168,14 +241,16 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
           <button
             type="button"
             onClick={handleFinish}
-            title="Fechar e começar"
+            disabled={mustResolve}
+            title={mustInstall ? 'Instale o agente ACP para continuar' : mustLogin ? 'Faça login para continuar' : 'Fechar e começar'}
             style={{
               padding: 6,
               borderRadius: '50%',
               color: 'var(--text-secondary)',
               background: 'transparent',
               border: 'none',
-              cursor: 'pointer',
+              cursor: mustResolve ? 'not-allowed' : 'pointer',
+              opacity: mustResolve ? 0.35 : 1,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center'
@@ -198,6 +273,52 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   Verificando o status dos componentes locais e do agente de IA para você começar.
                 </p>
               </div>
+
+              {agentMissing && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 10,
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    backgroundColor: 'rgba(234, 67, 53, 0.1)',
+                    border: '1px solid var(--status-failed)',
+                    color: 'var(--text-primary)',
+                    fontSize: 12,
+                    lineHeight: 1.5
+                  }}
+                >
+                  <span style={{ fontSize: 15, lineHeight: 1.2 }}>⚠️</span>
+                  <span>
+                    <strong>O agente ACP é obrigatório.</strong> O Gemini Desktop não funciona sem ele, então
+                    esta etapa precisa ser concluída para continuar.
+                  </span>
+                </div>
+              )}
+
+              {!agentMissing && mustLogin && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 10,
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    backgroundColor: 'rgba(234, 67, 53, 0.1)',
+                    border: '1px solid var(--status-failed)',
+                    color: 'var(--text-primary)',
+                    fontSize: 12,
+                    lineHeight: 1.5
+                  }}
+                >
+                  <span style={{ fontSize: 15, lineHeight: 1.2 }}>🔒</span>
+                  <span>
+                    <strong>O agente está deslogado.</strong> Entrar com sua conta Google é necessário para
+                    começar a conversar — conclua o login abaixo para continuar.
+                  </span>
+                </div>
+              )}
 
               {isLoadingDiagnostics ? (
                 <div
@@ -298,8 +419,43 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                         {diagnostics?.agentFound
                           ? 'Binário encontrado e pronto para execução no sistema.'
-                          : 'Binário não encontrado no PATH. Certifique-se de que o CLI está instalado.'}
+                          : 'Binário não encontrado no PATH. Instale o Antigravity CLI automaticamente:'}
                       </span>
+
+                      {!diagnostics?.agentFound && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={handleInstallAgent}
+                            disabled={isInstalling}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: 8,
+                              border: 'none',
+                              backgroundColor: 'var(--accent-blue)',
+                              color: '#ffffff',
+                              fontSize: 12,
+                              fontWeight: 500,
+                              cursor: isInstalling ? 'wait' : 'pointer',
+                              opacity: isInstalling ? 0.7 : 1
+                            }}
+                          >
+                            {isInstalling ? 'Instalando... (~235 MB)' : 'Instalar automaticamente'}
+                          </button>
+                          {!isInstalling && (
+                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              Antigravity CLI (agy) · sem admin
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {installNote && (
+                        <span style={{ fontSize: 12, color: 'var(--status-completed)' }}>{installNote}</span>
+                      )}
+                      {installError && (
+                        <span style={{ fontSize: 12, color: 'var(--status-failed)' }}>{installError}</span>
+                      )}
                     </div>
                   </div>
 
@@ -365,10 +521,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        backgroundColor: (diagnostics?.googleEmail || diagnostics?.agentAlive)
+                        backgroundColor: diagnostics?.agentAuthenticated
                           ? 'rgba(52, 168, 83, 0.15)'
                           : 'rgba(234, 67, 53, 0.15)',
-                        color: (diagnostics?.googleEmail || diagnostics?.agentAlive)
+                        color: diagnostics?.agentAuthenticated
                           ? 'var(--status-completed)'
                           : 'var(--status-failed)',
                         fontWeight: 'bold',
@@ -377,14 +533,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                         marginTop: 2
                       }}
                     >
-                      {diagnostics?.googleEmail || diagnostics?.agentAlive ? '✓' : '✗'}
+                      {diagnostics?.agentAuthenticated ? '✓' : '✗'}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                         <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
                           Autenticação Google
                         </span>
-                        {diagnostics?.googleEmail && (
+                        {diagnostics?.agentAuthenticated && (diagnostics?.agentAccount || diagnostics?.googleEmail) && (
                           <span
                             style={{
                               fontSize: 11,
@@ -394,17 +550,42 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                               color: 'var(--status-completed)'
                             }}
                           >
-                            {diagnostics.googleEmail}
+                            {diagnostics.agentAccount || diagnostics.googleEmail}
                           </span>
                         )}
                       </div>
                       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        {diagnostics?.googleEmail
-                          ? 'Sessão autenticada via Google Accounts.'
-                          : diagnostics?.agentAlive
-                          ? 'Agente autenticado (o agy gerencia as credenciais internamente).'
-                          : 'Nenhuma conta detectada. Execute "agy auth login" ou "gemini" no terminal para conectar.'}
+                        {diagnostics?.agentAuthenticated
+                          ? 'Agente autenticado e pronto para conversar.'
+                          : diagnostics?.agentAuthDetermined
+                          ? 'O agente está deslogado. Faça login para poder conversar.'
+                          : 'Estado de autenticação não verificado nesta plataforma.'}
                       </span>
+                      {!diagnostics?.agentAuthenticated && diagnostics?.agentAuthDetermined && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={handleLogin}
+                            disabled={isLoggingIn}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: 8,
+                              border: 'none',
+                              backgroundColor: 'var(--accent-blue)',
+                              color: '#ffffff',
+                              fontSize: 12,
+                              fontWeight: 500,
+                              cursor: isLoggingIn ? 'wait' : 'pointer',
+                              opacity: isLoggingIn ? 0.7 : 1
+                            }}
+                          >
+                            {isLoggingIn ? 'Aguardando login no navegador...' : 'Entrar com Google'}
+                          </button>
+                        </div>
+                      )}
+                      {loginError && (
+                        <span style={{ fontSize: 12, color: 'var(--status-failed)' }}>{loginError}</span>
+                      )}
                     </div>
                   </div>
 
@@ -691,23 +872,29 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
             marginTop: 4
           }}
         >
-          {/* Botão Pular (texto) */}
-          <button
-            type="button"
-            onClick={handleFinish}
-            disabled={isFinishing}
-            style={{
-              padding: '8px 12px',
-              background: 'transparent',
-              border: 'none',
-              color: 'var(--text-muted)',
-              fontSize: 13,
-              cursor: isFinishing ? 'not-allowed' : 'pointer',
-              borderRadius: 6
-            }}
-          >
-            Pular
-          </button>
+          {/* Botão Pular (texto) — oculto enquanto houver pendência de instalação/login */}
+          {mustResolve ? (
+            <span style={{ fontSize: 12, color: 'var(--status-failed)' }}>
+              {mustInstall ? 'Instale o agente ACP para continuar' : 'Faça login para continuar'}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={handleFinish}
+              disabled={isFinishing}
+              style={{
+                padding: '8px 12px',
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-muted)',
+                fontSize: 13,
+                cursor: isFinishing ? 'not-allowed' : 'pointer',
+                borderRadius: 6
+              }}
+            >
+              Pular
+            </button>
+          )}
 
           {/* Botões Voltar / Avançar / Começar */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -735,7 +922,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={handleNext}
-                disabled={isFinishing}
+                disabled={isFinishing || mustResolve}
+                title={mustInstall ? 'Instale o agente ACP para continuar' : mustLogin ? 'Faça login para continuar' : undefined}
                 style={{
                   padding: '8px 20px',
                   borderRadius: 8,
@@ -744,7 +932,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   color: '#ffffff',
                   fontSize: 13,
                   fontWeight: 500,
-                  cursor: isFinishing ? 'not-allowed' : 'pointer'
+                  cursor: isFinishing || mustResolve ? 'not-allowed' : 'pointer',
+                  opacity: mustResolve ? 0.5 : 1
                 }}
               >
                 Avançar

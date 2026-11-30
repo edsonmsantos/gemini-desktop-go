@@ -9,6 +9,37 @@ interface ModeSelectProps {
   disabled?: boolean
 }
 
+// Rótulos amigáveis para os modos do agente, priorizando a ideia de
+// "tipo de execução" (perguntar sempre vs. acesso completo).
+const MODE_LABELS: Record<string, { title: string; desc: string }> = {
+  default: {
+    title: 'Perguntar sempre',
+    desc: 'Pede autorização antes de editar arquivos e rodar comandos.'
+  },
+  auto: {
+    title: 'Acesso completo',
+    desc: 'Aprova edições e comandos seguros; pergunta antes de ações irreversíveis.'
+  },
+  'accept-edits': {
+    title: 'Aceitar edições',
+    desc: 'Aprova edições de arquivo automaticamente; comandos pedem permissão.'
+  },
+  plan: {
+    title: 'Planejar',
+    desc: 'Planeja antes de executar a tarefa.'
+  }
+}
+
+const modeLabel = (id?: string, fallbackName?: string) => {
+  if (id && MODE_LABELS[id]) return MODE_LABELS[id].title
+  return fallbackName || id || 'Modo'
+}
+
+const modeDescription = (id?: string, fallbackDesc?: string) => {
+  if (id && MODE_LABELS[id]) return MODE_LABELS[id].desc
+  return fallbackDesc || ''
+}
+
 export const ModeSelect: React.FC<ModeSelectProps> = ({
   modes,
   selectedModeId,
@@ -35,14 +66,14 @@ export const ModeSelect: React.FC<ModeSelectProps> = ({
 
   const activeId = selectedModeId || modes.currentModeId || modes.current
   const currentMode = available.find((m) => m.id === activeId) || available[0]
-  const displayName = currentMode?.name || currentMode?.id || 'Modo'
+  const displayName = modeLabel(currentMode?.id, currentMode?.name)
 
   return (
     <div ref={containerRef} style={{ position: 'relative', display: 'inline-block' }}>
       <button
         onClick={() => !disabled && setIsOpen(!isOpen)}
         disabled={disabled}
-        title={currentMode?.description || currentMode?.name || 'Selecionar modo de operação'}
+        title={modeDescription(currentMode?.id, currentMode?.description) || displayName}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -92,7 +123,7 @@ export const ModeSelect: React.FC<ModeSelectProps> = ({
             return (
               <button
                 key={mode.id}
-                title={mode.description || mode.name}
+                title={modeDescription(mode.id, mode.description) || mode.name}
                 onClick={() => {
                   onSelectMode(mode.id)
                   setIsOpen(false)
@@ -118,9 +149,9 @@ export const ModeSelect: React.FC<ModeSelectProps> = ({
                 }}
               >
                 <span style={{ fontSize: 13, fontWeight: isSelected ? 600 : 500 }}>
-                  {mode.name || mode.id}
+                  {modeLabel(mode.id, mode.name)}
                 </span>
-                {mode.description && (
+                {modeDescription(mode.id, mode.description) && (
                   <span
                     style={{
                       fontSize: 11,
@@ -129,7 +160,7 @@ export const ModeSelect: React.FC<ModeSelectProps> = ({
                       lineHeight: 1.3
                     }}
                   >
-                    {mode.description}
+                    {modeDescription(mode.id, mode.description)}
                   </span>
                 )}
               </button>

@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"geminidesktop-go/internal/acp"
+	"geminidesktop-go/internal/agentauth"
+	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/mcp"
 	"geminidesktop-go/internal/skills"
 	"geminidesktop-go/internal/store"
@@ -120,7 +122,13 @@ type Server struct {
 	devMu         sync.RWMutex
 	developerMode bool
 	updateChannel string
+	defaultExecutionMode string
 	configPath    string
+
+	agentAuthMu   sync.Mutex
+	agentAuthBusy bool
+	agentAuthErr  string
+	agentAuthFn   func() agentauth.Status // injetável em testes; nil = detecção real
 
 	updaterMu     sync.RWMutex
 	updaterStatus string // "idle", "checking", "downloading", "ready", "error"
@@ -508,6 +516,9 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/onboarding/status", s.handleOnboardingStatus)
 	s.mux.HandleFunc("POST /api/onboarding/done", s.handleOnboardingDone)
 	s.mux.HandleFunc("GET /api/agent-info", s.handleAgentInfo)
+	s.mux.HandleFunc("GET /api/agent/auth", s.handleAgentAuth)
+	s.mux.HandleFunc("POST /api/agent/login", s.handleAgentLogin)
+	s.mux.HandleFunc("POST /api/agent/install", s.handleAgentInstall)
 	s.mux.HandleFunc("GET /api/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/models", s.handleModels)
 	s.mux.HandleFunc("GET /api/workspaces", s.handleWorkspaces)
@@ -556,6 +567,11 @@ func (s *Server) setupRoutes() {
 	// Arquivos de instruções do workspace (GEMINI.md / AGENTS.md)
 	s.mux.HandleFunc("GET /api/workspace/instruction-file", s.handleGetWorkspaceInstructionFile)
 	s.mux.HandleFunc("POST /api/workspace/instruction-file", s.handleSaveWorkspaceInstructionFile)
+
+	// Modo desenvolvedor: arquivos modificados e diff
+	s.mux.HandleFunc("GET /api/dev/changed-files", s.handleDevChangedFiles)
+	s.mux.HandleFunc("GET /api/dev/file-diff", s.handleDevFileDiff)
+	s.mux.HandleFunc("POST /api/dev/open-in-editor", s.handleDevOpenInEditor)
 
 	// Pastas de conversas
 	s.mux.HandleFunc("GET /api/folders", s.handleListFolders)
@@ -621,6 +637,13 @@ func (s *Server) handleAgentInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	email := s.readActiveGoogleEmail()
+	// Fallback: o agy guarda a conta no Credential Manager, não em
+	// ~/.gemini/google_accounts.json. Sem isso, o usuário logado não apareceria.
+	if email == nil {
+		if account := s.agentAuthStatus().Account; account != "" {
+			email = &account
+		}
+	}
 	_ = json.NewEncoder(w).Encode(response{Email: email, Tier: tier})
 }
 
@@ -728,6 +751,9 @@ var mcpNameRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // GET /api/mcp
 func (s *Server) handleListMCP(w http.ResponseWriter, r *http.Request) {
+	// Garante o registro do browser-bridge no agy ao abrir a aba MCP.
+	s.EnsureBrowserBridgeMCP()
+
 	s.mcpMu.Lock()
 	if time.Now().Before(s.mcpCache.expiresAt) {
 		servers := s.mcpCache.servers
@@ -925,16 +951,21 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 	if req.ModelID != "" {
 		_ = s.client.SetModel(ctx, sessID, req.ModelID)
 	}
-	if req.ModeID != "" {
-		_ = s.client.SetMode(ctx, sessID, req.ModeID)
+
+	// Tipo de execução: o cliente pode escolher por conversa; sem escolha,
+	// aplica o padrão global ("ask" -> modo "default", "full" -> "auto").
+	effectiveMode := req.ModeID
+	if effectiveMode == "" {
+		effectiveMode = config.AgentModeForExecution(s.GetDefaultExecutionMode())
 	}
+	_ = s.client.SetMode(ctx, sessID, effectiveMode)
 
 	conv := &store.Conversation{
 		ID:           convID,
 		Title:        "",
 		Agent:        "acp",
 		ModelID:      req.ModelID,
-		ModeID:       req.ModeID,
+		ModeID:       effectiveMode,
 		CWD:          cwd,
 		ACPSessionID: sessID,
 	}
@@ -1242,6 +1273,9 @@ func (s *Server) handleConversationMode(w http.ResponseWriter, r *http.Request) 
 
 // POST /api/conversations/{id}/prompt {text, files?}
 func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentAuthenticated(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -1469,15 +1503,10 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 					})
 				}
 			case "permission_request":
-				if ev.PermissionRequest != nil {
-					permBytes, _ := json.Marshal(ev.PermissionRequest)
-					saveMsg(&store.Message{
-						ConversationID: id,
-						Role:           "permission",
-						Content:        ev.PermissionRequest.ToolCall.Title,
-						Meta:           string(permBytes),
-					})
-				}
+				// Não persiste: o pedido é interativo e efêmero. Ao recarregar a
+				// conversa, um card estático sem ação ficaria "pendurado" na UI.
+				// O modal ao vivo é alimentado pelo broadcast do WebSocket.
+
 			case "turn_done":
 				if ev.TurnDone != nil {
 					if persist {
@@ -1745,6 +1774,9 @@ func recoverFilesFromMeta(meta string) []string {
 // POST /api/conversations/{id}/regenerate — descarta o último turno e reenvia
 // o último prompt do usuário (com text opcional para edição).
 func (s *Server) handleConversationRegenerate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentAuthenticated(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -1961,6 +1993,9 @@ type promptReq struct {
 }
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentAuthenticated(w) {
+		return
+	}
 	if !s.clientOrError(w) {
 		return
 	}

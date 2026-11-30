@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Browser Bridge",
+  "version": "0.4.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu3bUsidequlRZk7olR0n9z91hhVjJyu0CecTBGXunex9GXEJojeykDa98JXS64BCZZsyTleRGP/BG3jucUjo7xG89+x0qkL1xN0vE8HMYEx0rIwpzM0Uf1GEsEzWAMRaacV29DENSE+mm9pdNmhIBuVmv6DH9ej8RDGAVtClPNxTGv7JFopIFsKYxSRjv3bqIJMcBf8r89rwdV51sFSugD/dk18nI5Ce8yKuhHxsR/3CP7Oq7QNs3XLcR/jtd8niMModbZVlUAx3q18a3VhZdTmjRqmspM5LvwohNBVP0+fEuzxRXy1IR2eY70aTuJPS/nkhhOgfo2A1ZKt+ttr6iQIDAQAB",
+  "description": "Expõe a aba ativa do navegador para o daemon MCP browser-bridge (IA local).",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "scripting", "debugger", "storage", "alarms", "webNavigation"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "action": {
+    "default_title": "Browser Bridge",
+    "default_popup": "options.html"
+  }
+}

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"geminidesktop-go/internal/sysproc"
 )
 
 // ErrMCPUnavailable indica que o CLI agy não está instalado ou disponível no sistema
@@ -94,6 +96,7 @@ func (c *Client) List(ctx context.Context) ([]Server, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, c.BinaryPath, "mcp", "list")
+	sysproc.HideConsole(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -114,6 +117,29 @@ func (c *Client) Enable(ctx context.Context, name string) error {
 	return c.runAction(ctx, "enable", name)
 }
 
+// Add registra (ou atualiza) um servidor MCP stdio: "agy mcp add <name> <cmd> [args...]".
+func (c *Client) Add(ctx context.Context, name, command string, args ...string) error {
+	if c.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
+		defer cancel()
+	}
+
+	cmdArgs := append([]string{"mcp", "add", name, command}, args...)
+	cmd := exec.CommandContext(ctx, c.BinaryPath, cmdArgs...)
+	sysproc.HideConsole(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		if isBinaryNotFoundError(err, c.BinaryPath) {
+			return ErrMCPUnavailable
+		}
+		return fmt.Errorf("falha ao executar agy mcp add %s: %w (%s)", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // Disable executa "agy mcp disable <name>"
 func (c *Client) Disable(ctx context.Context, name string) error {
 	return c.runAction(ctx, "disable", name)
@@ -127,6 +153,7 @@ func (c *Client) runAction(ctx context.Context, action string, name string) erro
 	}
 
 	cmd := exec.CommandContext(ctx, c.BinaryPath, "mcp", action, name)
+	sysproc.HideConsole(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
