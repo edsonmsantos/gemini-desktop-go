@@ -418,6 +418,7 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
             showEdit={idx === lastUserIdx}
             conversationTitle={conversationTitle}
             redirectUrls={redirectUrls}
+            cwd={cwd}
           />
         ))}
 
@@ -460,7 +461,7 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
               <GeminiSparkle size={24} className={isStreaming ? 'pulsing' : ''} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <MarkdownRenderer content={streamingText} />
+              <MarkdownRenderer content={streamingText} cwd={cwd} />
             </div>
           </div>
         )}

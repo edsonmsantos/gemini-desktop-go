@@ -29,6 +29,7 @@ declare global {
           SelectFiles?: () => Promise<string[]>
           SavePdfDialog?: (title: string, markdown: string) => Promise<string>
           OpenArtifact?: (path: string) => Promise<string>
+          RevealArtifact?: (path: string) => Promise<string>
           InstallUpdate?: () => Promise<void>
         }
       }
@@ -331,6 +332,10 @@ export async function openExternalURL(url: string): Promise<boolean> {
 // openArtifactFolder abre a pasta do arquivo/diretório no gerenciador de arquivos do sistema
 export async function openArtifactFolder(path: string): Promise<boolean> {
   try {
+    if (window.go?.main?.App?.RevealArtifact) {
+      const err = await window.go.main.App.RevealArtifact(path)
+      return !err
+    }
     const res = await authFetch(`${getBaseURL()}/api/artifacts/reveal`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

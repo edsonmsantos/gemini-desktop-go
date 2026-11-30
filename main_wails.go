@@ -255,6 +255,32 @@ func (a *App) OpenArtifact(path string) string {
 	return ""
 }
 
+// RevealArtifact abre no gerenciador de arquivos do sistema a pasta contendo o arquivo ou o próprio diretório.
+func (a *App) RevealArtifact(path string) string {
+	if a.server == nil {
+		return "servidor indisponível"
+	}
+	target := strings.TrimSpace(path)
+	if fi, err := os.Stat(target); err == nil {
+		if !fi.IsDir() {
+			target = filepath.Dir(target)
+		}
+	} else if os.IsNotExist(err) {
+		parent := filepath.Dir(target)
+		if fiParent, errParent := os.Stat(parent); errParent == nil && fiParent.IsDir() {
+			target = parent
+		}
+	}
+	cleanDir, err := a.server.ResolveAllowedPath(target, true)
+	if err != nil {
+		return err.Error()
+	}
+	if err := browser.OpenFile(cleanDir); err != nil {
+		return fmt.Sprintf("falha ao abrir pasta: %v", err)
+	}
+	return ""
+}
+
 // startup é chamado quando a janela desktop do Wails é inicializada
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx

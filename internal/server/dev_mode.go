@@ -152,7 +152,7 @@ func (s *Server) handleGetWorkspaceInstructionFile(w http.ResponseWriter, r *htt
 		cwd = s.defaultCWD
 	}
 
-	cleanDir, err := s.resolveAllowedPath(cwd, true)
+	cleanDir, err := s.ResolveAllowedPath(cwd, true)
 	if err != nil {
 		http.Error(w, "diretório do workspace não autorizado: "+err.Error(), http.StatusForbidden)
 		return
@@ -229,7 +229,7 @@ func (s *Server) handleSaveWorkspaceInstructionFile(w http.ResponseWriter, r *ht
 		cwd = s.defaultCWD
 	}
 
-	cleanDir, err := s.resolveAllowedPath(cwd, true)
+	cleanDir, err := s.ResolveAllowedPath(cwd, true)
 	if err != nil {
 		http.Error(w, "diretório do workspace não autorizado: "+err.Error(), http.StatusForbidden)
 		return

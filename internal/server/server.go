@@ -2142,19 +2142,46 @@ func (s *Server) BroadcastUpdateAvailable(info *updater.UpdateInfo) {
 }
 
 var allowedArtifactExtensions = map[string]bool{
-	".pdf":  true,
-	".png":  true,
-	".jpg":  true,
-	".jpeg": true,
-	".webp": true,
-	".gif":  true,
-	".bmp":  true,
-	".svg":  true,
-	".txt":  true,
-	".md":   true,
-	".json": true,
-	".csv":  true,
-	".html": true,
+	".pdf":   true,
+	".png":   true,
+	".jpg":   true,
+	".jpeg":  true,
+	".webp":  true,
+	".gif":   true,
+	".bmp":   true,
+	".svg":   true,
+	".ico":   true,
+	".txt":   true,
+	".md":    true,
+	".json":  true,
+	".csv":   true,
+	".tsv":   true,
+	".html":  true,
+	".htm":   true,
+	".xml":   true,
+	".yaml":  true,
+	".yml":   true,
+	".toml":  true,
+	".ini":   true,
+	".log":   true,
+	".sql":   true,
+	".py":    true,
+	".go":    true,
+	".ts":    true,
+	".tsx":   true,
+	".js":    true,
+	".jsx":   true,
+	".css":   true,
+	".scss":  true,
+	".doc":   true,
+	".docx":  true,
+	".xls":   true,
+	".xlsx":  true,
+	".odt":   true,
+	".ods":   true,
+	".zip":   true,
+	".tar":   true,
+	".gz":    true,
 }
 
 // collectAllowedDirs monta a lista de diretórios autorizados para validação de
@@ -2209,6 +2236,26 @@ func (s *Server) collectAllowedDirs() []string {
 				}
 			}
 		}
+
+		if convs, err := s.store.ListConversations(); err == nil {
+			for _, c := range convs {
+				cwd := strings.TrimSpace(c.CWD)
+				if cwd == "" || !filepath.IsAbs(cwd) {
+					continue
+				}
+				clean := filepath.Clean(cwd)
+				dup := false
+				for _, d := range allowedDirs {
+					if d == clean {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					allowedDirs = append(allowedDirs, clean)
+				}
+			}
+		}
 	}
 	return allowedDirs
 }
@@ -2216,12 +2263,12 @@ func (s *Server) collectAllowedDirs() []string {
 // ValidateArtifactPath verifica se o arquivo está localizado em diretórios seguros autorizados
 // e retorna o caminho canônico absoluto validado resolvendo symlinks.
 func (s *Server) ValidateArtifactPath(path string) (string, error) {
-	return s.resolveAllowedPath(path, false)
+	return s.ResolveAllowedPath(path, false)
 }
 
-// resolveAllowedPath valida o caminho contra os diretórios autorizados resolvendo
+// ResolveAllowedPath valida o caminho contra os diretórios autorizados resolvendo
 // symlinks. Com allowDir=true aceita que o alvo seja um diretório (ex.: "abrir na pasta").
-func (s *Server) resolveAllowedPath(path string, allowDir bool) (string, error) {
+func (s *Server) ResolveAllowedPath(path string, allowDir bool) (string, error) {
 	cleanPath := filepath.Clean(strings.TrimSpace(path))
 	if !filepath.IsAbs(cleanPath) {
 		abs, err := filepath.Abs(cleanPath)
@@ -2364,11 +2411,18 @@ func (s *Server) handleRevealArtifact(w http.ResponseWriter, r *http.Request) {
 
 	// Aceita caminho de arquivo (usa o diretório pai) ou de diretório (usa ele próprio)
 	target := strings.TrimSpace(req.Path)
-	if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
-		target = filepath.Dir(target)
+	if fi, err := os.Stat(target); err == nil {
+		if !fi.IsDir() {
+			target = filepath.Dir(target)
+		}
+	} else if os.IsNotExist(err) {
+		parent := filepath.Dir(target)
+		if fiParent, errParent := os.Stat(parent); errParent == nil && fiParent.IsDir() {
+			target = parent
+		}
 	}
 
-	dir, err := s.resolveAllowedPath(target, true)
+	dir, err := s.ResolveAllowedPath(target, true)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "diretório não encontrado", http.StatusNotFound)

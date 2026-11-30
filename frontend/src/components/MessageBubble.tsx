@@ -57,6 +57,7 @@ interface MessageBubbleProps {
   showEdit?: boolean
   conversationTitle?: string
   redirectUrls?: string[]
+  cwd?: string
 }
 
 // friendlyError traduz mensagens técnicas do backend para linguagem comum
@@ -103,7 +104,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   showRegenerate,
   showEdit,
   conversationTitle,
-  redirectUrls
+  redirectUrls,
+  cwd
 }) => {
   const isUser = message.role === 'user'
   const [editing, setEditing] = useState<boolean>(false)
@@ -491,7 +493,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           </div>
         ) : (
           <div className="selectable">
-            <MarkdownRenderer content={message.content} />
+            <MarkdownRenderer content={message.content} cwd={cwd} />
           </div>
         )}
 

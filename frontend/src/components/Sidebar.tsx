@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
-import { GeminiSparkle, MoreVerticalIcon, PenIcon, SearchIcon, SidebarCollapseIcon, SpinnerIcon, TrashIcon } from './icons'
+import { FolderIcon, GeminiSparkle, MoreVerticalIcon, PenIcon, SearchIcon, SidebarCollapseIcon, SpinnerIcon, TrashIcon } from './icons'
 import { WorkspaceList } from './WorkspaceList'
 import { AgentFooter } from './AgentFooter'
 import { AgentInfo, Conversation, Workspace } from '../types'
-import { deleteFolder, fetchConversations, setConversationFolder } from '../api'
+import { deleteFolder, fetchConversations, openArtifactFolder, setConversationFolder } from '../api'
 
 interface SidebarProps {
   conversations: Conversation[]
@@ -79,6 +79,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingConvId, setEditingConvId] = useState<string | null>(null)
   const [editConvTitle, setEditConvTitle] = useState<string>('')
 
+  // Menu de contexto flutuante (botão direito) da conversa
+  const [contextMenu, setContextMenu] = useState<{
+    conv: Conversation
+    x: number
+    y: number
+  } | null>(null)
+
   const [movingConvId, setMovingConvId] = useState<string | null>(null)
   const [showNewFolderInput, setShowNewFolderInput] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
@@ -128,10 +135,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         setShowNewFolderInput(false)
         setNewFolderName('')
       }
+      if (contextMenu) {
+        setContextMenu(null)
+      }
     }
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenMenuId(null)
+        setContextMenu(null)
         setMovingConvId(null)
         setShowNewFolderInput(false)
         setNewFolderName('')
@@ -147,7 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       document.removeEventListener('mousedown', handleGlobalClick)
       document.removeEventListener('keydown', handleGlobalKeyDown)
     }
-  }, [editingConvId, editingFolderName, deletingFolderName])
+  }, [editingConvId, editingFolderName, deletingFolderName, contextMenu])
 
   // Ações de Conversa
   const handleSaveConvRename = async (id: string) => {
@@ -295,6 +306,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         key={conv.id}
         onMouseEnter={() => setHoveredConvId(conv.id)}
         onMouseLeave={() => setHoveredConvId(null)}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setOpenMenuId(null)
+          setMovingConvId(null)
+          setContextMenu({
+            conv,
+            x: e.clientX,
+            y: e.clientY
+          })
+        }}
         style={{
           position: 'relative',
           display: 'flex',
@@ -344,7 +366,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <>
             <button
               onClick={() => onSelectConversation(conv.id)}
-              title={title}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setOpenMenuId(null)
+                setMovingConvId(null)
+                setContextMenu({
+                  conv,
+                  x: e.clientX,
+                  y: e.clientY
+                })
+              }}
+              title={conv.cwd ? `${title}\n${conv.cwd}` : title}
               style={{
                 flex: 1,
                 display: 'flex',
@@ -643,7 +676,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             )}
 
-            {/* Menu Dropdown de Contexto (Renomear / Excluir) */}
+            {/* Menu Dropdown de Contexto (Abrir pasta / Renomear / Excluir) */}
             {isMenuOpen && (
               <div
                 ref={menuRef}
@@ -652,7 +685,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   right: 4,
                   top: 28,
                   zIndex: 100,
-                  minWidth: 124,
+                  minWidth: 160,
                   backgroundColor: 'var(--bg-dropdown)',
                   border: '1px solid var(--border-card)',
                   borderRadius: 8,
@@ -664,6 +697,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 onClick={(e) => e.stopPropagation()}
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenuId(null)
+                    void openArtifactFolder(conv.cwd)
+                  }}
+                  title={conv.cwd ? `Abrir pasta: ${conv.cwd}` : 'Abrir pasta da conversa'}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    fontSize: 13,
+                    color: 'var(--text-primary)',
+                    textAlign: 'left',
+                    width: '100%',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    transition: 'background 0.15s'
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)'
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'transparent'
+                  }}
+                >
+                  <FolderIcon size={14} />
+                  <span>Abrir pasta no sistema</span>
+                </button>
+
                 <button
                   onClick={() => {
                     setOpenMenuId(null)
@@ -1179,6 +1245,165 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onOpenSettings={() => onOpenSettings('general')}
         onOpenBrowserSettings={onOpenBrowserSettings || (() => onOpenSettings('browser'))}
       />
+
+      {/* Menu de Contexto flutuante (botão direito) da conversa */}
+      {contextMenu && (
+        <div
+          style={{
+            position: 'fixed',
+            top: Math.min(contextMenu.y, window.innerHeight - 170),
+            left: Math.min(contextMenu.x, window.innerWidth - 220),
+            zIndex: 10000,
+            minWidth: 200,
+            backgroundColor: 'var(--bg-dropdown)',
+            border: '1px solid var(--border-card)',
+            borderRadius: 8,
+            boxShadow: 'var(--shadow-dropdown)',
+            padding: 4,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const cwd = contextMenu.conv.cwd
+              setContextMenu(null)
+              void openArtifactFolder(cwd)
+            }}
+            title={contextMenu.conv.cwd ? `Abrir pasta: ${contextMenu.conv.cwd}` : 'Abrir pasta da conversa'}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              fontSize: 13,
+              color: 'var(--text-primary)',
+              textAlign: 'left',
+              width: '100%',
+              backgroundColor: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              transition: 'background 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent'
+            }}
+          >
+            <FolderIcon size={14} />
+            <span>Abrir pasta no sistema</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const c = contextMenu.conv
+              setContextMenu(null)
+              setEditingConvId(c.id)
+              setEditConvTitle(c.title || 'Nova conversa')
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              fontSize: 13,
+              color: 'var(--text-primary)',
+              textAlign: 'left',
+              width: '100%',
+              backgroundColor: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              transition: 'background 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent'
+            }}
+          >
+            <PenIcon size={14} />
+            <span>Renomear</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const c = contextMenu.conv
+              setContextMenu(null)
+              setMovingConvId(c.id)
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              fontSize: 13,
+              color: 'var(--text-primary)',
+              textAlign: 'left',
+              width: '100%',
+              backgroundColor: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              transition: 'background 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent'
+            }}
+          >
+            <span style={{ fontSize: 13 }}>📁→</span>
+            <span>Mover para pasta</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const c = contextMenu.conv
+              setContextMenu(null)
+              const title = c.title?.trim() || 'Nova conversa'
+              if (window.confirm(`Deseja excluir a conversa "${title}"?`)) {
+                onDeleteConversation(c.id)
+              }
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              fontSize: 13,
+              color: 'var(--status-failed)',
+              textAlign: 'left',
+              width: '100%',
+              backgroundColor: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              transition: 'background 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'rgba(234, 67, 53, 0.12)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent'
+            }}
+          >
+            <TrashIcon size={14} />
+            <span>Excluir</span>
+          </button>
+        </div>
+      )}
     </aside>
   )
 }

@@ -222,3 +222,69 @@ func TestFileContent_WorkspacePermitido(t *testing.T) {
 		t.Fatalf("esperava 200 para /api/files/content dentro de workspace registrado, obteve %d", resp.StatusCode)
 	}
 }
+
+func TestHandleRevealArtifact_ConversationCWD(t *testing.T) {
+	// Garante que o CWD de uma conversa persistida no banco é automaticamente permitido no reveal
+	convDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := store.NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("erro ao criar store: %v", err)
+	}
+	defer st.Close()
+
+	conv := &store.Conversation{
+		ID:           "test-conv-cwd-1",
+		Title:        "Conversa de Teste",
+		CWD:          convDir,
+		ACPSessionID: "sess-1",
+	}
+	if err := st.CreateConversation(conv); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+
+	srv := &Server{
+		store: st,
+		mux:   http.NewServeMux(),
+	}
+	srv.setupRoutes()
+
+	var openedPath string
+	srv.SetPathOpener(func(p string) error {
+		openedPath = p
+		return nil
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Reveal no CWD da conversa diretamente (sem ter chamado TouchWorkspace)
+	bodyCwd, _ := json.Marshal(map[string]string{"path": convDir})
+	resp, err := ts.Client().Post(ts.URL+"/api/artifacts/reveal", "application/json", bytes.NewReader(bodyCwd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 para CWD da conversa, obteve %d", resp.StatusCode)
+	}
+	realConvDir, _ := filepath.EvalSymlinks(convDir)
+	if openedPath != realConvDir {
+		t.Fatalf("esperava opener %s, obteve %s", realConvDir, openedPath)
+	}
+
+	// 2. Reveal em arquivo não existente cujo diretório pai existe
+	nonExistentFile := filepath.Join(convDir, "gerado_inexistente.html")
+	bodyFile, _ := json.Marshal(map[string]string{"path": nonExistentFile})
+	resp, err = ts.Client().Post(ts.URL+"/api/artifacts/reveal", "application/json", bytes.NewReader(bodyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 para arquivo inexistente com pasta pai existente, obteve %d", resp.StatusCode)
+	}
+	if openedPath != realConvDir {
+		t.Fatalf("esperava pasta pai %s, obteve %s", realConvDir, openedPath)
+	}
+}
