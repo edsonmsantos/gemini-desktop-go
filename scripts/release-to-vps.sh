@@ -56,6 +56,7 @@ ENDPOINT="${GEMINI_DESKTOP_UPDATE_URL:-${UPDATE_URL:-}}"
 TOKEN="${UPDATE_TOKEN:-}"
 NOTES="Release de produção"
 CHANNEL="auto"
+RESOLVE_IP="${GEMINI_DESKTOP_RESOLVE_IP:-}"
 SKIP_BUILD=0
 TARGET_LINUX=1
 TARGET_WINDOWS=1
@@ -77,6 +78,9 @@ while [[ $# -gt 0 ]]; do
         -c|--channel)
             [[ $# -lt 2 ]] && { error "--channel exige um argumento"; exit 1; }
             CHANNEL="$2"; shift 2 ;;
+        --resolve-ip)
+            [[ $# -lt 2 ]] && { error "--resolve-ip exige um IP (ex: 91.99.49.132)"; exit 1; }
+            RESOLVE_IP="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --linux-only)
             TARGET_LINUX=1
@@ -128,6 +132,12 @@ if [[ -z "$TOKEN" ]]; then
 fi
 
 ENDPOINT="${ENDPOINT%/}"
+
+CURL_EXTRA_ARGS=()
+if [[ -n "$RESOLVE_IP" ]]; then
+    HOST_NAME="$(echo "$ENDPOINT" | sed -E 's#^https?://([^:/]+).*#\1#')"
+    CURL_EXTRA_ARGS+=(--resolve "${HOST_NAME}:443:${RESOLVE_IP}" -k)
+fi
 
 # 3. Determina Canal
 if [[ "$CHANNEL" == "auto" ]]; then
@@ -217,7 +227,7 @@ publish_binary() {
     local tmp_resp
     tmp_resp="$(mktemp)"
     local http_code
-    http_code="$(curl -s -w "%{http_code}" -o "$tmp_resp" -X POST "$ENDPOINT/api/publish" \
+    http_code="$(curl -s ${CURL_EXTRA_ARGS[@]+"${CURL_EXTRA_ARGS[@]}"} -w "%{http_code}" -o "$tmp_resp" -X POST "$ENDPOINT/api/publish" \
         -H "X-Update-Token: $TOKEN" \
         --form-string "app=geminidesktop" \
         --form-string "os=$os" \
@@ -254,7 +264,7 @@ fi
 
 info "Validando disponibilidade no servidor ($ENDPOINT/api/latest para $VALIDATE_OS/amd64)..."
 CHECK_URL="$ENDPOINT/api/latest?app=geminidesktop&os=$VALIDATE_OS&arch=amd64&channel=$CHANNEL"
-CHECK_RESP="$(curl -s -f "$CHECK_URL" || echo "")"
+CHECK_RESP="$(curl -s ${CURL_EXTRA_ARGS[@]+"${CURL_EXTRA_ARGS[@]}"} -f "$CHECK_URL" || echo "")"
 
 if [[ -z "$CHECK_RESP" ]]; then
     error "Servidor não respondeu à consulta de verificação em $CHECK_URL."

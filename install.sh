@@ -76,6 +76,7 @@ DO_DOWNLOAD=0
 DO_UNINSTALL=0
 UPDATE_ENDPOINT="${GEMINI_DESKTOP_UPDATE_URL:-${UPDATE_URL:-}}"
 UPDATE_CHANNEL="${UPDATE_CHANNEL:-stable}"
+RESOLVE_IP="${GEMINI_DESKTOP_RESOLVE_IP:-}"
 
 # Se endpoint não foi passado por env, tenta ler do config.json do usuário alvo
 if [ -z "$UPDATE_ENDPOINT" ] && [ -f "$TARGET_HOME/.geminidesktop/config.json" ]; then
@@ -96,6 +97,11 @@ while [[ $# -gt 0 ]]; do
         -c|--channel)
             [[ $# -lt 2 ]] && { error "--channel exige um argumento ('stable' ou 'dev')"; exit 1; }
             UPDATE_CHANNEL="$2"
+            shift 2
+            ;;
+        --resolve-ip)
+            [[ $# -lt 2 ]] && { error "--resolve-ip exige um IP"; exit 1; }
+            RESOLVE_IP="$2"
             shift 2
             ;;
         --uninstall)
@@ -182,10 +188,16 @@ if [ "$DO_DOWNLOAD" -eq 1 ] || [ -z "$SCRIPT_DIR" ] || ( [ ! -f "$SCRIPT_DIR/bui
 
     if [ -n "$UPDATE_ENDPOINT" ]; then
         UPDATE_ENDPOINT="${UPDATE_ENDPOINT%/}"
+        CURL_EXTRA=()
+        if [ -n "$RESOLVE_IP" ]; then
+            HOST_PART="$(echo "$UPDATE_ENDPOINT" | sed -E 's#^https?://([^:/]+).*#\1#')"
+            CURL_EXTRA=(--resolve "${HOST_PART}:443:${RESOLVE_IP}" -k)
+        fi
+
         info "Consultando versão ativa ($UPDATE_CHANNEL) no servidor VPS ($UPDATE_ENDPOINT)..."
         LATEST_API="$UPDATE_ENDPOINT/api/latest?app=geminidesktop&os=linux&arch=amd64&channel=$UPDATE_CHANNEL"
         
-        MANIFEST="$(curl -s -f "$LATEST_API" 2>/dev/null || echo "")"
+        MANIFEST="$(curl -s ${CURL_EXTRA[@]+"${CURL_EXTRA[@]}"} -f "$LATEST_API" 2>/dev/null || echo "")"
         if [ -n "$MANIFEST" ]; then
             if echo "$MANIFEST" | grep -q '"upToDate": *true'; then
                 error "O servidor VPS ($UPDATE_ENDPOINT) não possui nenhuma release ativa cadastrada no canal '$UPDATE_CHANNEL'."
@@ -213,7 +225,7 @@ if [ "$DO_DOWNLOAD" -eq 1 ] || [ -z "$SCRIPT_DIR" ] || ( [ ! -f "$SCRIPT_DIR/bui
             fi
 
             info "Baixando versão v${VERSION_NAME:-latest} da VPS ($FULL_DL_URL)..."
-            if curl -fsSL "$FULL_DL_URL" -o "$TEMP_DIR/geminidesktop-go"; then
+            if curl -fsSL ${CURL_EXTRA[@]+"${CURL_EXTRA[@]}"} "$FULL_DL_URL" -o "$TEMP_DIR/geminidesktop-go"; then
                 CALC_SHA="$(sha256sum "$TEMP_DIR/geminidesktop-go" | cut -d' ' -f1)"
                 if [ "$CALC_SHA" != "$EXPECTED_SHA" ]; then
                     error "Divergência crítica de integridade! SHA esperado: $EXPECTED_SHA | obtido: $CALC_SHA"

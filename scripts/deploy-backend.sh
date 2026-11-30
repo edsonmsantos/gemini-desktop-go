@@ -141,9 +141,16 @@ else
     echo "STATUS:CONFIG_PRESERVED"
 fi
 
-# Ajusta permissões para o servidor web
-if id www-data >/dev/null 2>&1; then
-    chown -R www-data:www-data "$DEST_DIR" || true
+# Ajusta permissões para o servidor web / CloudPanel
+OWNER=""
+if [[ "$DEST_DIR" =~ ^/home/([^/]+)/ ]]; then
+    OWNER="${BASH_REMATCH[1]}"
+elif id www-data >/dev/null 2>&1; then
+    OWNER="www-data"
+fi
+
+if [[ -n "$OWNER" ]] && id "$OWNER" >/dev/null 2>&1; then
+    chown -R "$OWNER:$OWNER" "$DEST_DIR" || true
     chmod 775 "$DEST_DIR/data"
     chmod 644 "$DEST_DIR/public/index.php" "$DEST_DIR/public/install.sh" "$DEST_DIR/src/"*.php 2>/dev/null || true
 fi
@@ -161,9 +168,12 @@ if [[ -z "$PHP_SOCK" ]]; then
     PHP_SOCK="/run/php/php8.3-fpm.sock"
 fi
 
-# Configuração Nginx se domínio fornecido
+# Configuração Nginx se domínio fornecido e ainda não configurado no servidor
 if [[ -n "$DOMAIN" && -d "/etc/nginx/sites-available" ]]; then
-    NGINX_CONF="/etc/nginx/sites-available/gemini-updates"
+    if grep -rq "server_name.*${DOMAIN}" /etc/nginx/sites-enabled/ 2>/dev/null; then
+        echo "STATUS:NGINX_MANAGED_EXISTING"
+    else
+        NGINX_CONF="/etc/nginx/sites-available/gemini-updates"
     cat << NGINX_EOF > "$NGINX_CONF"
 server {
     listen 80;
@@ -186,10 +196,11 @@ server {
     }
 }
 NGINX_EOF
-    echo "STATUS:NGINX_CONF_CREATED:${NGINX_CONF}"
-    if [[ -d "/etc/nginx/sites-enabled" && ! -L "/etc/nginx/sites-enabled/gemini-updates" ]]; then
-        ln -sf "$NGINX_CONF" "/etc/nginx/sites-enabled/gemini-updates"
-        echo "STATUS:NGINX_ENABLED"
+        echo "STATUS:NGINX_CONF_CREATED:${NGINX_CONF}"
+        if [[ -d "/etc/nginx/sites-enabled" && ! -L "/etc/nginx/sites-enabled/gemini-updates" ]]; then
+            ln -sf "$NGINX_CONF" "/etc/nginx/sites-enabled/gemini-updates"
+            echo "STATUS:NGINX_ENABLED"
+        fi
     fi
 fi
 
