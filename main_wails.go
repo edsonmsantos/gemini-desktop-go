@@ -555,7 +555,6 @@ func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
 	}
 	return info, nil
 }
-}
 
 // shutdown limpa os recursos ao fechar a janela
 func (a *App) shutdown(ctx context.Context) {
