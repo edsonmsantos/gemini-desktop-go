@@ -199,6 +199,31 @@ func TestDownloadUpdate_Sucesso(t *testing.T) {
 	}
 }
 
+func TestDownloadUpdate_CacheHit(t *testing.T) {
+	payload := elfPayload(t, 4096)
+	ts := downloadServer(t, payload)
+	destDir := t.TempDir()
+	info := &UpdateInfo{Version: "0.5.0", URL: ts.URL, SHA256: sum256(t, payload), Size: int64(len(payload))}
+
+	// Primeiro download
+	path1, err := DownloadUpdate(context.Background(), info, destDir)
+	if err != nil {
+		t.Fatalf("primeiro download falhou: %v", err)
+	}
+
+	// Fecha o servidor para garantir que a segunda chamada NÃO tente baixar via HTTP
+	ts.Close()
+	info.URL = "http://127.0.0.1:1" // URL inválida
+
+	path2, err := DownloadUpdate(context.Background(), info, destDir)
+	if err != nil {
+		t.Fatalf("cache hit falhou: %v", err)
+	}
+	if path1 != path2 {
+		t.Errorf("esperava mesmo caminho de cache: got %s, want %s", path2, path1)
+	}
+}
+
 func TestDownloadUpdate_HashDivergente(t *testing.T) {
 	payload := elfPayload(t, 1024)
 	ts := downloadServer(t, payload)

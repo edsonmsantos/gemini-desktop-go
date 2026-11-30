@@ -30,6 +30,7 @@ import {
   fetchBrowserApprovals,
   resolveBrowserApproval,
   installUpdate,
+  fetchUpdaterStatus,
   wsManager
 } from './api'
 import {
@@ -97,6 +98,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
   // Auto-Atualização
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null)
+  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'error'>('idle')
   const [isInstallingUpdate, setIsInstallingUpdate] = useState<boolean>(false)
 
   // Drag & drop nativo (Wails ≥ v2.16): caminhos absolutos dos arquivos soltos
@@ -253,6 +255,19 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     } catch {
       // ignore
     }
+
+    // 7. Verificar se há atualização pronta ou em andamento
+    try {
+      const upStatus = await fetchUpdaterStatus()
+      if (upStatus) {
+        setUpdateStatus(upStatus.status)
+        if (upStatus.status === 'ready' && upStatus.update) {
+          setAvailableUpdate(upStatus.update)
+        }
+      }
+    } catch {
+      // ignore
+    }
   }, [])
 
   useEffect(() => {
@@ -277,6 +292,17 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     // 0. Eventos de push (atualizações e aprovações do navegador)
     if (event.type === 'update_available' && event.update) {
       setAvailableUpdate(event.update)
+      setUpdateStatus('ready')
+      return
+    }
+
+    if (event.type === 'update_status') {
+      if (event.status) {
+        setUpdateStatus(event.status)
+        if (event.status === 'ready' && event.update) {
+          setAvailableUpdate(event.update)
+        }
+      }
       return
     }
 
@@ -917,8 +943,12 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       {/* Banner de Atualização Disponível */}
       <UpdateBanner
         update={availableUpdate}
+        status={updateStatus}
         onInstall={handleInstallUpdate}
-        onDismiss={() => setAvailableUpdate(null)}
+        onDismiss={() => {
+          setAvailableUpdate(null)
+          setUpdateStatus('idle')
+        }}
         isInstalling={isInstallingUpdate}
       />
     </div>

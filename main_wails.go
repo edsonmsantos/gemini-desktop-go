@@ -23,6 +23,7 @@ import (
 	"geminidesktop-go/internal/acp"
 	"geminidesktop-go/internal/bridge"
 	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/logger"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/updater"
@@ -87,6 +88,19 @@ func (a *App) InstallUpdate() error {
 	a.updateMu.Lock()
 	newBin := a.downloadedUpdatePath
 	a.updateMu.Unlock()
+
+	if newBin == "" {
+		if a.server != nil {
+			_, info, _ := a.server.GetUpdaterStatus()
+			if info != nil {
+				candidate := filepath.Join(updater.UpdatesDir(), fmt.Sprintf("geminidesktop-go-%s-%s-%s.new", info.Version, stdRuntime.GOOS, stdRuntime.GOARCH))
+				if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+					newBin = candidate
+				}
+			}
+		}
+	}
+
 	if newBin == "" {
 		return fmt.Errorf("nenhuma atualização baixada pronta para instalação")
 	}
@@ -104,6 +118,27 @@ func (a *App) InstallUpdate() error {
 		}
 	}()
 	return nil
+}
+
+// RevealLogsFolder abre a pasta de logs no gerenciador de arquivos do sistema
+func (a *App) RevealLogsFolder() string {
+	dir := logger.GetLogDir()
+	if err := browser.OpenFile(dir); err != nil {
+		return fmt.Sprintf("falha ao abrir pasta de logs: %v", err)
+	}
+	return ""
+}
+
+// CheckForUpdateNow dispara a verificação imediata de atualizações via binding do Wails
+func (a *App) CheckForUpdateNow() string {
+	info, err := a.CheckForUpdate(false)
+	if err != nil {
+		return err.Error()
+	}
+	if info == nil {
+		return "up_to_date"
+	}
+	return "update_ready"
 }
 
 // Show exibe e desminimiza a janela principal trazendo-a para o primeiro plano
@@ -434,57 +469,92 @@ func (a *App) startup(ctx context.Context) {
 		updater.DeleteStaleBackup(self)
 	}
 
-	// Verificação automática de atualização em segundo plano
+	if a.server != nil {
+		a.server.SetCheckUpdateFunc(func() (*updater.UpdateInfo, error) {
+			return a.CheckForUpdate(false)
+		})
+	}
+
+	// Verificação automática de atualização em segundo plano após 2 segundos
 	go func() {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(2 * time.Second):
 		}
-
-		if a.cfg == nil || !a.cfg.AutoUpdateEnabled() {
-			return
-		}
-
-		rawURL := updater.ResolveBaseURL(a.cfg.GetUpdateBaseURL())
-		if rawURL == "" {
-			return
-		}
-
-		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		channel := "stable"
-		if a.server != nil {
-			channel = a.server.GetUpdateChannel()
-		} else if a.cfg != nil {
-			channel = a.cfg.GetUpdateChannel()
-		}
-		info, err := updater.CheckUpdateWithChannel(checkCtx, rawURL, updater.AppVersion, channel)
-		if err != nil || info == nil {
-			return
-		}
-
-		log.Printf("[updater] nova versão %s encontrada (atual: %s). Iniciando download...", info.Version, updater.AppVersion)
-
-		dlCtx, dlCancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer dlCancel()
-
-		newBin, err := updater.DownloadUpdate(dlCtx, info, updater.UpdatesDir())
-		if err != nil {
-			log.Printf("[updater] aviso: falha ao baixar atualização: %v", err)
-			return
-		}
-
-		log.Printf("[updater] versão %s baixada e verificada com sucesso em %s", info.Version, newBin)
-		a.updateMu.Lock()
-		a.downloadedUpdatePath = newBin
-		a.updateMu.Unlock()
-
-		if a.server != nil {
-			a.server.BroadcastUpdateAvailable(info)
-		}
+		_, _ = a.CheckForUpdate(true)
 	}()
+}
+
+// CheckForUpdate executa a verificação e download de atualização, notificando frontend e logs
+func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
+	if a.cfg != nil && !a.cfg.AutoUpdateEnabled() && background {
+		return nil, nil
+	}
+
+	rawURL := updater.ResolveBaseURL(a.cfg.GetUpdateBaseURL())
+	if rawURL == "" {
+		return nil, fmt.Errorf("URL base de atualização não configurada")
+	}
+
+	channel := "stable"
+	if a.server != nil {
+		channel = a.server.GetUpdateChannel()
+	} else if a.cfg != nil {
+		channel = a.cfg.GetUpdateChannel()
+	}
+
+	log.Printf("[updater] Verificando atualizações em %s (canal: %s, versão atual: %s)...", rawURL, channel, updater.AppVersion)
+	if a.server != nil {
+		a.server.SetUpdaterStatus("checking", nil, "")
+	}
+
+	checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	info, err := updater.CheckUpdateWithChannel(checkCtx, rawURL, updater.AppVersion, channel)
+	if err != nil {
+		log.Printf("[updater] aviso: falha ao consultar atualizações: %v", err)
+		if a.server != nil {
+			a.server.SetUpdaterStatus("error", nil, err.Error())
+		}
+		return nil, err
+	}
+	if info == nil {
+		log.Printf("[updater] aplicação já está na versão mais recente (%s)", updater.AppVersion)
+		if a.server != nil {
+			a.server.SetUpdaterStatus("idle", nil, "")
+		}
+		return nil, nil
+	}
+
+	log.Printf("[updater] nova versão %s encontrada (atual: %s, tamanho: %d bytes). Iniciando download/verificação...", info.Version, updater.AppVersion, info.Size)
+	if a.server != nil {
+		a.server.BroadcastUpdateStatus("downloading", info, "")
+	}
+
+	dlCtx, dlCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer dlCancel()
+
+	newBin, err := updater.DownloadUpdate(dlCtx, info, updater.UpdatesDir())
+	if err != nil {
+		log.Printf("[updater] aviso: falha ao baixar atualização: %v", err)
+		if a.server != nil {
+			a.server.BroadcastUpdateStatus("error", info, err.Error())
+		}
+		return nil, err
+	}
+
+	log.Printf("[updater] versão %s pronta para instalação em %s", info.Version, newBin)
+	a.updateMu.Lock()
+	a.downloadedUpdatePath = newBin
+	a.updateMu.Unlock()
+
+	if a.server != nil {
+		a.server.BroadcastUpdateAvailable(info)
+	}
+	return info, nil
+}
 }
 
 // shutdown limpa os recursos ao fechar a janela
@@ -513,6 +583,11 @@ func init() {
 }
 
 func main() {
+	// Inicialização de logs persistentes em arquivo e console
+	if _, err := logger.Init(updater.AppVersion); err != nil {
+		log.Printf("[logger] aviso: falha ao inicializar logging em arquivo: %v", err)
+	}
+
 	// Guard do modo helper de atualização
 	if updater.HandleCLIUpdate(os.Args[1:]) {
 		return

@@ -147,7 +147,7 @@ export interface AgentInfo {
 }
 
 export interface WSEvent {
-  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested' | 'update_available'
+  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested' | 'update_available' | 'update_status'
   sessionId?: string
   conversationId?: string
   messageChunk?: { text: string }
@@ -159,6 +159,7 @@ export interface WSEvent {
   error?: { msg: string }
   browserApproval?: { id: string; tool: string; summary: string; targetUrl: string }
   update?: UpdateInfo
+  status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
 }
 
 export interface UpdateInfo {

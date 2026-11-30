@@ -1,4 +1,4 @@
-import { AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, Conversation, DiagnosticsInfo, FileContent, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
+import { AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, Conversation, DiagnosticsInfo, FileContent, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
 
 declare module 'react' {
   // Permite custom properties (--var) em objetos de estilo
@@ -31,6 +31,8 @@ declare global {
           OpenArtifact?: (path: string) => Promise<string>
           RevealArtifact?: (path: string) => Promise<string>
           InstallUpdate?: () => Promise<void>
+          RevealLogsFolder?: () => Promise<string>
+          CheckForUpdateNow?: () => Promise<string>
         }
       }
     }
@@ -848,6 +850,59 @@ export async function installUpdate(): Promise<void> {
     return window.go.main.App.InstallUpdate()
   }
   throw new Error('InstallUpdate não está disponível no runtime atual (apenas em modo desktop Wails)')
+}
+
+export interface UpdaterStatusResponse {
+  currentVersion: string
+  status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  update?: UpdateInfo | null
+  error?: string
+}
+
+export async function fetchUpdaterStatus(): Promise<UpdaterStatusResponse | null> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/updater/status`)
+    if (!res.ok) return null
+    return res.json()
+  } catch {
+    return null
+  }
+}
+
+export async function checkUpdaterNow(): Promise<UpdaterStatusResponse | null> {
+  try {
+    if (window.go?.main?.App?.CheckForUpdateNow) {
+      await window.go.main.App.CheckForUpdateNow()
+    }
+    const res = await authFetch(`${getBaseURL()}/api/updater/check`, { method: 'POST' })
+    if (!res.ok) return null
+    return res.json()
+  } catch {
+    return null
+  }
+}
+
+export async function revealLogsFolder(): Promise<boolean> {
+  try {
+    if (window.go?.main?.App?.RevealLogsFolder) {
+      const err = await window.go.main.App.RevealLogsFolder()
+      return !err
+    }
+    const res = await authFetch(`${getBaseURL()}/api/logs/reveal`, { method: 'POST' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function fetchLogsTail(): Promise<{ path: string; size: number; content: string } | null> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/logs/tail`)
+    if (!res.ok) return null
+    return res.json()
+  } catch {
+    return null
+  }
 }
 
 export async function getRuntimeConfig(): Promise<RuntimeConfig> {

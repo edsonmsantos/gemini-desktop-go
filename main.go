@@ -16,6 +16,7 @@ import (
 	"geminidesktop-go/internal/acp"
 	"geminidesktop-go/internal/bridge"
 	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/logger"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/updater"
@@ -27,6 +28,10 @@ func init() {
 }
 
 func main() {
+	if _, err := logger.Init(updater.AppVersion); err != nil {
+		log.Printf("[logger] aviso: falha ao inicializar logging em arquivo: %v", err)
+	}
+
 	// Guard do modo helper de atualização
 	if updater.HandleCLIUpdate(os.Args[1:]) {
 		return

@@ -13,7 +13,9 @@ import {
   updateRuntimeConfig,
   getWorkspaceInstructionFile,
   saveWorkspaceInstructionFile,
-  fetchDiagnostics
+  fetchDiagnostics,
+  checkUpdaterNow,
+  revealLogsFolder
 } from '../api'
 import { BrowserSetupWizard } from './BrowserSetupWizard'
 
@@ -44,6 +46,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(false)
   const [updateChannel, setUpdateChannel] = useState<string>('stable')
   const [isSavingDevConfig, setIsSavingDevConfig] = useState<boolean>(false)
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false)
+  const [updateFeedback, setUpdateFeedback] = useState<string | null>(null)
+  const [revealingLogs, setRevealingLogs] = useState<boolean>(false)
 
   // Diagnóstico
   const [diagnosticsInfo, setDiagnosticsInfo] = useState<DiagnosticsInfo | null>(null)
@@ -1527,6 +1532,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Dev (Pré-release)
                   </button>
                 </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setCheckingUpdate(true)
+                    setUpdateFeedback(null)
+                    try {
+                      const res = await checkUpdaterNow()
+                      if (res?.status === 'ready' && res.update) {
+                        setUpdateFeedback(`Versão ${res.update.version} pronta para instalação!`)
+                      } else if (res?.status === 'downloading') {
+                        setUpdateFeedback(`Baixando versão ${res.update?.version || ''}...`)
+                      } else if (res?.error) {
+                        setUpdateFeedback(`Erro: ${res.error}`)
+                      } else {
+                        setUpdateFeedback('Aplicativo já está na versão mais recente.')
+                      }
+                    } catch {
+                      setUpdateFeedback('Falha ao verificar atualizações.')
+                    } finally {
+                      setCheckingUpdate(false)
+                    }
+                  }}
+                  disabled={checkingUpdate}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 14px',
+                    borderRadius: 6,
+                    fontSize: 12,
+                    fontWeight: 500,
+                    backgroundColor: 'var(--bg-pill)',
+                    border: '1px solid var(--border-card)',
+                    color: 'var(--text-primary)',
+                    cursor: checkingUpdate ? 'wait' : 'pointer'
+                  }}
+                >
+                  <RefreshIcon size={12} className={checkingUpdate ? 'animate-spin' : ''} />
+                  {checkingUpdate ? 'Verificando...' : 'Verificar atualizações agora'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setRevealingLogs(true)
+                    await revealLogsFolder()
+                    setRevealingLogs(false)
+                  }}
+                  disabled={revealingLogs}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 14px',
+                    borderRadius: 6,
+                    fontSize: 12,
+                    fontWeight: 500,
+                    backgroundColor: 'transparent',
+                    border: '1px solid var(--border-card)',
+                    color: 'var(--text-secondary)',
+                    cursor: revealingLogs ? 'wait' : 'pointer'
+                  }}
+                >
+                  📁 Abrir pasta de logs
+                </button>
+
+                {updateFeedback && (
+                  <span style={{ fontSize: 12, color: 'var(--accent-blue)', fontWeight: 500 }}>
+                    {updateFeedback}
+                  </span>
+                )}
               </div>
             </div>
 

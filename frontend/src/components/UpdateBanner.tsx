@@ -3,6 +3,7 @@ import { UpdateInfo } from '../types'
 
 interface UpdateBannerProps {
   update: UpdateInfo | null
+  status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
   onInstall: () => void
   onDismiss: () => void
   isInstalling?: boolean
@@ -10,11 +11,15 @@ interface UpdateBannerProps {
 
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   update,
+  status = 'ready',
   onInstall,
   onDismiss,
   isInstalling = false
 }) => {
-  if (!update) return null
+  if (!update && status !== 'downloading') return null
+  if (status === 'idle') return null
+
+  const isDownloading = status === 'downloading'
 
   return (
     <div
@@ -62,10 +67,16 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
           </div>
           <div>
             <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary, #ffffff)' }}>
-              Nova versão {update.version} pronta para instalar
+              {isDownloading
+                ? `Baixando atualização ${update?.version || ''}...`
+                : `Nova versão ${update?.version || ''} pronta para instalar`}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary, #9aa0a6)', marginTop: 2 }}>
-              {update.notes ? update.notes : 'O aplicativo será reiniciado para aplicar a atualização com segurança.'}
+              {isDownloading
+                ? 'O download está sendo realizado em segundo plano. Avisaremos assim que concluir.'
+                : update?.notes
+                ? update.notes
+                : 'O aplicativo será reiniciado para aplicar a atualização com segurança.'}
             </div>
           </div>
         </div>
@@ -112,37 +123,55 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         >
           Depois
         </button>
-        <button
-          type="button"
-          onClick={onInstall}
-          disabled={isInstalling}
-          style={{
-            padding: '6px 16px',
-            fontSize: 13,
-            fontWeight: 600,
-            borderRadius: 6,
-            border: 'none',
-            backgroundColor: 'var(--accent, #4285f4)',
-            color: '#ffffff',
-            cursor: isInstalling ? 'wait' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            transition: 'opacity 0.15s',
-            opacity: isInstalling ? 0.7 : 1
-          }}
-        >
-          {isInstalling ? (
-            <>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
-                <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-              </svg>
-              Atualizando...
-            </>
-          ) : (
-            'Atualizar agora'
-          )}
-        </button>
+        {isDownloading ? (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 14px',
+              fontSize: 12,
+              color: 'var(--accent, #4285f4)'
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
+              <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+            </svg>
+            Baixando em segundo plano...
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onInstall}
+            disabled={isInstalling}
+            style={{
+              padding: '6px 16px',
+              fontSize: 13,
+              fontWeight: 600,
+              borderRadius: 6,
+              border: 'none',
+              backgroundColor: 'var(--accent, #4285f4)',
+              color: '#ffffff',
+              cursor: isInstalling ? 'wait' : 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              transition: 'opacity 0.15s',
+              opacity: isInstalling ? 0.7 : 1
+            }}
+          >
+            {isInstalling ? (
+              <>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
+                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                </svg>
+                Atualizando...
+              </>
+            ) : (
+              'Atualizar agora'
+            )}
+          </button>
+        )}
       </div>
     </div>
   )

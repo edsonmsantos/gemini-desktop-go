@@ -121,6 +121,12 @@ type Server struct {
 	developerMode bool
 	updateChannel string
 	configPath    string
+
+	updaterMu     sync.RWMutex
+	updaterStatus string // "idle", "checking", "downloading", "ready", "error"
+	updaterInfo   *updater.UpdateInfo
+	updaterError  string
+	checkUpdateFn func() (*updater.UpdateInfo, error)
 }
 
 type mcpCacheEntry struct {
@@ -537,6 +543,15 @@ func (s *Server) setupRoutes() {
 	// Modo Desenvolvedor e Configurações de Runtime
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("POST /api/config", s.handleUpdateConfig)
+
+	// Atualizações (Updater)
+	s.mux.HandleFunc("GET /api/updater/status", s.handleUpdaterStatus)
+	s.mux.HandleFunc("POST /api/updater/check", s.handleUpdaterCheck)
+
+	// Logs do Sistema
+	s.mux.HandleFunc("GET /api/logs/path", s.handleLogsPath)
+	s.mux.HandleFunc("GET /api/logs/tail", s.handleLogsTail)
+	s.mux.HandleFunc("POST /api/logs/reveal", s.handleLogsReveal)
 
 	// Arquivos de instruções do workspace (GEMINI.md / AGENTS.md)
 	s.mux.HandleFunc("GET /api/workspace/instruction-file", s.handleGetWorkspaceInstructionFile)
@@ -2129,6 +2144,7 @@ func (s *Server) BroadcastUpdateAvailable(info *updater.UpdateInfo) {
 	if info == nil {
 		return
 	}
+	s.SetUpdaterStatus("ready", info, "")
 	s.broadcastJSON(map[string]interface{}{
 		"type": "update_available",
 		"update": map[string]interface{}{

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,11 +82,29 @@ func DownloadUpdate(ctx context.Context, info *UpdateInfo, destDir string) (stri
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", fmt.Errorf("falha ao criar diretório de atualizações: %w", err)
 	}
-	cleanupStaleDownloads(destDir)
 
 	finalPath := filepath.Join(destDir,
 		fmt.Sprintf("geminidesktop-go-%s-%s-%s.new", cleanVersion, runtime.GOOS, runtime.GOARCH))
 	partPath := finalPath + ".part"
+
+	// 0. Cache hit: se o binário desta versão já foi baixado e verificado com sucesso, reutiliza sem baixar novamente
+	if fi, err := os.Stat(finalPath); err == nil && !fi.IsDir() {
+		if info.Size <= 0 || fi.Size() == info.Size {
+			if verifyFileSHA256(finalPath, info.SHA256) {
+				head := make([]byte, 4)
+				if mf, err := os.Open(finalPath); err == nil {
+					_, _ = io.ReadFull(mf, head)
+					_ = mf.Close()
+				}
+				if magicBytesOK(head) {
+					log.Printf("[updater] binário da versão %s já presente em cache e verificado com sucesso em %s", cleanVersion, finalPath)
+					return finalPath, nil
+				}
+			}
+		}
+	}
+
+	cleanupStaleDownloads(destDir, finalPath)
 
 	dlCtx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
@@ -161,17 +180,35 @@ func DownloadUpdate(ctx context.Context, info *UpdateInfo, destDir string) (stri
 	return finalPath, nil
 }
 
+func verifyFileSHA256(path, expectedHash string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	return strings.EqualFold(got, strings.TrimSpace(expectedHash))
+}
+
 // cleanupStaleDownloads remove resíduos ".new"/".part" de tentativas anteriores,
-// evitando acúmulo de binários antigos no diretório de atualizações.
-func cleanupStaleDownloads(dir string) {
+// preservando o binário final da versão atual se já existir.
+func cleanupStaleDownloads(dir, keepFile string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
 		name := e.Name()
+		full := filepath.Join(dir, name)
+		if keepFile != "" && full == keepFile {
+			continue
+		}
 		if strings.HasSuffix(name, ".new") || strings.HasSuffix(name, ".part") {
-			_ = os.Remove(filepath.Join(dir, name))
+			_ = os.Remove(full)
 		}
 	}
 }
