@@ -9,6 +9,8 @@ import (
 
 	"github.com/edsonmsantos/browser-bridge/approval"
 	"github.com/edsonmsantos/browser-bridge/cachestore"
+	"github.com/edsonmsantos/browser-bridge/crxsign"
+	"github.com/edsonmsantos/browser-bridge/extensionpack"
 	"github.com/edsonmsantos/browser-bridge/relay"
 )
 
@@ -75,7 +77,17 @@ func StartInProcessWithCallback(cfg *config.Config, onApproval ApprovalCallback)
 		recordCache(cache, cmd, args, data)
 	}
 
-	eb, err = relay.ElectAndRun(port, token, restHandler, onCmdResult)
+	// A extensão embutida vive no pacote extensionpack (importável) — liga o FS
+	// para que o daemon em-processo sirva /update e /update/ext.crx do CRX real.
+	relay.ExtensionFS = extensionpack.EmbeddedFS
+
+	// Pareamento origin-pin: allowlist fixa no ID assinado pela chave padrão,
+	// e canal de update configurável (vazio -> localhost na porta da ponte).
+	var updateBase string
+	if cfg != nil {
+		updateBase = cfg.BrowserBridgeUpdateBaseURL
+	}
+	eb, err = relay.ElectAndRunWithConfig(port, token, restHandler, onCmdResult, false, []string{crxsign.ExtensionID()}, updateBase)
 	if err != nil {
 		_ = cache.Close()
 		log.Printf("[bridge] porta %d ocupada (%v); daemon externo é o primário, app segue como cliente REST", port, err)

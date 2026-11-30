@@ -1,5 +1,6 @@
 import React from 'react'
 import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { CodeBlock } from './CodeBlock'
 
 interface MarkdownRendererProps {
@@ -10,6 +11,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
   return (
     <div style={{ lineHeight: 1.6, fontSize: 15, color: 'var(--text-primary)', wordBreak: 'break-word' }}>
       <Markdown
+        remarkPlugins={[remarkGfm]}
         components={{
           code(props) {
             const { className, children, ...rest } = props
@@ -42,8 +44,100 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
               </code>
             )
           },
+          table({ children }) {
+            return (
+              <div
+                style={{
+                  overflowX: 'auto',
+                  margin: '16px 0',
+                  maxWidth: '100%',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-subtle)',
+                  boxShadow: '0 2px 6px rgba(0, 0, 0, 0.15)'
+                }}
+              >
+                <table
+                  style={{
+                    width: '100%',
+                    borderCollapse: 'collapse',
+                    fontSize: '0.9em',
+                    lineHeight: 1.5,
+                    backgroundColor: 'var(--bg-code)'
+                  }}
+                >
+                  {children}
+                </table>
+              </div>
+            )
+          },
+          thead({ children }) {
+            return (
+              <thead
+                style={{
+                  backgroundColor: 'var(--bg-hover)',
+                  borderBottom: '2px solid var(--border-subtle)'
+                }}
+              >
+                {children}
+              </thead>
+            )
+          },
+          tbody({ children }) {
+            return <tbody>{children}</tbody>
+          },
+          tr({ children }) {
+            return (
+              <tr
+                style={{
+                  borderBottom: '1px solid var(--border-subtle)',
+                  transition: 'background-color 0.15s ease'
+                }}
+              >
+                {children}
+              </tr>
+            )
+          },
+          th({ children, style }) {
+            return (
+              <th
+                style={{
+                  padding: '10px 14px',
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  letterSpacing: '0.01em',
+                  ...style
+                }}
+              >
+                {children}
+              </th>
+            )
+          },
+          td({ children, style }) {
+            return (
+              <td
+                style={{
+                  padding: '9px 14px',
+                  color: 'var(--text-primary)',
+                  ...style
+                }}
+              >
+                {children}
+              </td>
+            )
+          },
           p({ children }) {
             return <p style={{ marginBottom: 12 }}>{children}</p>
+          },
+          hr() {
+            return (
+              <hr
+                style={{
+                  border: 'none',
+                  borderTop: '1px solid var(--border-subtle)',
+                  margin: '20px 0'
+                }}
+              />
+            )
           },
           ul({ children }) {
             return <ul style={{ paddingLeft: 24, marginBottom: 12 }}>{children}</ul>

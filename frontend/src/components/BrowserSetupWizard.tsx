@@ -4,6 +4,7 @@ import {
   BrowserWizardState
 } from '../types'
 import {
+  extractBrowserExtension,
   fetchBrowserWizardState,
   installBrowserPolicy
 } from '../api'
@@ -49,9 +50,28 @@ export const BrowserSetupWizard: React.FC<BrowserSetupWizardProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
 
   const isWindows = typeof navigator !== 'undefined' && navigator.platform?.toLowerCase().includes('win')
-  const extensionPath = isWindows
+  // Caminho real vindo do backend (extração da extensão embutida); fallback é uma estimativa.
+  const [realExtensionPath, setRealExtensionPath] = useState<string | null>(null)
+  const extensionPath = realExtensionPath ?? (isWindows
     ? '%USERPROFILE%\\.browser-bridge\\extension'
-    : '~/.browser-bridge/extension'
+    : '~/.browser-bridge/extension')
+
+  // Garante que a pasta da extensão existe (extração idempotente do binário) e obtém o caminho real.
+  useEffect(() => {
+    let cancelled = false
+    extractBrowserExtension()
+      .then((data) => {
+        if (!cancelled && data?.path) {
+          setRealExtensionPath(data.path)
+        }
+      })
+      .catch(() => {
+        // Segue com o caminho estimado; o guia manual continua utilizável.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const handleCopyPath = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -280,6 +300,64 @@ export const BrowserSetupWizard: React.FC<BrowserSetupWizardProps> = ({
         </div>
       )}
 
+      {/* Estado: Daemon Node legado ocupando a porta da ponte */}
+      {state && state.daemon === 'node' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+            padding: 16,
+            borderRadius: 12,
+            backgroundColor: 'rgba(251, 188, 4, 0.08)',
+            border: '1px solid rgba(251, 188, 4, 0.3)',
+            marginBottom: 12
+          }}
+        >
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: '50%',
+              backgroundColor: 'rgba(251, 188, 4, 0.2)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--status-pending, #fbbc04)',
+              flexShrink: 0,
+              fontSize: 18
+            }}
+          >
+            ⚠
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+              Daemon antigo (Node) ocupando a ponte
+            </span>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              Um daemon antigo (Node) está ocupando a porta da ponte. Encerre-o e reinicie o
+              Gemini Desktop para que a ponte nativa assuma.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadState(false)}
+            title="Atualizar status"
+            style={{
+              padding: 6,
+              borderRadius: 6,
+              background: 'transparent',
+              border: '1px solid var(--border-card)',
+              color: 'var(--text-secondary)',
+              cursor: 'pointer',
+              flexShrink: 0
+            }}
+          >
+            <RefreshIcon size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Estado: Extensão Já Conectada com Sucesso */}
       {state && state.extensionConnected && !restartingBrowser && (
         <div
@@ -437,7 +515,7 @@ export const BrowserSetupWizard: React.FC<BrowserSetupWizardProps> = ({
                   <li>Abra seu navegador e acesse <code style={{ color: 'var(--text-primary)' }}>chrome://extensions</code> ou <code style={{ color: 'var(--text-primary)' }}>brave://extensions</code>.</li>
                   <li>Ative a chave <strong>Modo do desenvolvedor</strong> no canto superior direito.</li>
                   <li>Clique em <strong>Carregar sem compactação</strong> (Load unpacked).</li>
-                  <li>Selecione o diretório: <code style={{ color: 'var(--text-primary)' }}>~/.browser-bridge/extension</code></li>
+                  <li>Selecione o diretório: <code style={{ color: 'var(--text-primary)' }}>{extensionPath}</code></li>
                 </ol>
               </div>
 

@@ -190,3 +190,102 @@ func TestConfig_TurnTimeout(t *testing.T) {
 		t.Fatalf("esperava 450s de timeout, obteve %v", d)
 	}
 }
+
+func TestConfig_AutoUpdateEnabled(t *testing.T) {
+	var nilCfg *Config
+	if !nilCfg.AutoUpdateEnabled() {
+		t.Fatal("esperava true para nil config")
+	}
+
+	cfg := &Config{}
+	if !cfg.AutoUpdateEnabled() {
+		t.Fatal("esperava true para AutoUpdateCheck nil (default)")
+	}
+
+	f := false
+	cfg.AutoUpdateCheck = &f
+	if cfg.AutoUpdateEnabled() {
+		t.Fatal("esperava false quando AutoUpdateCheck = false")
+	}
+
+	tr := true
+	cfg.AutoUpdateCheck = &tr
+	if !cfg.AutoUpdateEnabled() {
+		t.Fatal("esperava true quando AutoUpdateCheck = true")
+	}
+}
+
+func TestConfig_GetUpdateBaseURL(t *testing.T) {
+	var nilCfg *Config
+	if nilCfg.GetUpdateBaseURL() != "" {
+		t.Fatalf("esperava vazio para nil cfg, obteve %s", nilCfg.GetUpdateBaseURL())
+	}
+
+	cfg := &Config{}
+	if cfg.GetUpdateBaseURL() != "" {
+		t.Fatalf("esperava vazio para config vazia, obteve %s", cfg.GetUpdateBaseURL())
+	}
+
+	cfg.BrowserBridgeUpdateBaseURL = "http://bridge-url.example.com"
+	if cfg.GetUpdateBaseURL() != "http://bridge-url.example.com" {
+		t.Fatalf("esperava fallback para BrowserBridgeUpdateBaseURL, obteve %s", cfg.GetUpdateBaseURL())
+	}
+
+	cfg.UpdateBaseURL = "https://updates.primary.example.com"
+	if cfg.GetUpdateBaseURL() != "https://updates.primary.example.com" {
+		t.Fatalf("esperava precedência de UpdateBaseURL, obteve %s", cfg.GetUpdateBaseURL())
+	}
+}
+
+func TestConfig_Save_RoundTrip(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "saved_config.json")
+
+	enabled := false
+	devMode := true
+	original := &Config{
+		Agent: AgentConfig{
+			Command: "test-agent",
+			Args:    []string{"--flag", "val"},
+		},
+		Port:                       8499,
+		DefaultCWD:                 "/test/cwd",
+		UpdateBaseURL:              "https://updates.test.com",
+		AutoUpdateCheck:            &enabled,
+		BrowserBridgeUpdateBaseURL: "http://fallback.test.com",
+		DeveloperMode:              &devMode,
+		UpdateChannel:              "dev",
+	}
+
+	if err := original.Save(cfgPath); err != nil {
+		t.Fatalf("falha ao salvar config: %v", err)
+	}
+
+	loaded, err := LoadOrInit(cfgPath)
+	if err != nil {
+		t.Fatalf("falha ao recarregar config salva: %v", err)
+	}
+
+	if loaded.Port != 8499 {
+		t.Errorf("Port divergente: esperado 8499, obtido %d", loaded.Port)
+	}
+	if loaded.UpdateBaseURL != "https://updates.test.com" {
+		t.Errorf("UpdateBaseURL divergente: %s", loaded.UpdateBaseURL)
+	}
+	if loaded.AutoUpdateCheck == nil || *loaded.AutoUpdateCheck != false {
+		t.Errorf("AutoUpdateCheck divergente: %v", loaded.AutoUpdateCheck)
+	}
+	if !loaded.IsDeveloperMode() {
+		t.Errorf("DeveloperMode esperado true, obtido false")
+	}
+	if loaded.GetUpdateChannel() != "dev" {
+		t.Errorf("UpdateChannel esperado 'dev', obtido %s", loaded.GetUpdateChannel())
+	}
+	if loaded.Agent.Command != "test-agent" {
+		t.Errorf("Agent.Command divergente: %s", loaded.Agent.Command)
+	}
+	if !reflect.DeepEqual(loaded.Agent.Args, []string{"--flag", "val"}) {
+		t.Errorf("Agent.Args divergente: %v", loaded.Agent.Args)
+	}
+}
+

@@ -17,3 +17,8 @@ testdata/fake-acp-agent/fake-agent
 # OS
 .DS_Store
 frontend/tsconfig.tsbuildinfo
+
+# Updates backend
+updates-backend/config.php
+updates-backend/data/
+

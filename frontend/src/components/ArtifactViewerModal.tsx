@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Artifact, FileContent } from '../types'
-import { fetchFileContent, openExternalURL } from '../api'
-import { CloseIcon, ExternalLinkIcon, SpinnerIcon } from './icons'
+import { fetchFileContent, openExternalURL, openArtifactFolder } from '../api'
+import { CloseIcon, ExternalLinkIcon, FolderIcon, SpinnerIcon } from './icons'
 
 interface ArtifactViewerModalProps {
   artifact: Artifact
@@ -76,6 +76,10 @@ export const ArtifactViewerModal: React.FC<ArtifactViewerModalProps> = ({ artifa
     void openExternalURL(artifact.path)
   }
 
+  const handleOpenFolder = () => {
+    void openArtifactFolder(artifact.path)
+  }
+
   const renderBody = () => {
     if (loading) {
       return (
@@ -111,25 +115,46 @@ export const ArtifactViewerModal: React.FC<ArtifactViewerModalProps> = ({ artifa
           <span style={{ fontSize: 14, color: 'var(--text-secondary)' }}>
             Não foi possível carregar a pré-visualização deste arquivo.
           </span>
-          <button
-            type="button"
-            onClick={handleOpenNative}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '6px 14px',
-              borderRadius: 8,
-              backgroundColor: 'var(--bg-pill)',
-              border: '1px solid var(--border-card)',
-              color: 'var(--text-primary)',
-              fontSize: 13,
-              cursor: 'pointer'
-            }}
-          >
-            <ExternalLinkIcon size={14} />
-            Abrir no app padrão
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button
+              type="button"
+              onClick={handleOpenNative}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 14px',
+                borderRadius: 8,
+                backgroundColor: 'var(--bg-pill)',
+                border: '1px solid var(--border-card)',
+                color: 'var(--text-primary)',
+                fontSize: 13,
+                cursor: 'pointer'
+              }}
+            >
+              <ExternalLinkIcon size={14} />
+              Abrir no app padrão
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenFolder}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 14px',
+                borderRadius: 8,
+                backgroundColor: 'var(--bg-pill)',
+                border: '1px solid var(--border-card)',
+                color: 'var(--text-primary)',
+                fontSize: 13,
+                cursor: 'pointer'
+              }}
+            >
+              <FolderIcon size={14} />
+              Abrir na pasta
+            </button>
+          </div>
         </div>
       )
     }
@@ -275,6 +300,28 @@ export const ArtifactViewerModal: React.FC<ArtifactViewerModalProps> = ({ artifa
             >
               <ExternalLinkIcon size={14} />
               <span>Abrir no app padrão</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenFolder}
+              title="Abrir no gerenciador de arquivos do sistema"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 12px',
+                borderRadius: 8,
+                backgroundColor: 'var(--bg-pill)',
+                border: '1px solid var(--border-card)',
+                color: 'var(--text-secondary)',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer'
+              }}
+            >
+              <FolderIcon size={14} />
+              <span>Abrir na pasta</span>
             </button>
 
             <button

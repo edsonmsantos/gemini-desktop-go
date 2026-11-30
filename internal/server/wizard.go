@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/edsonmsantos/browser-bridge/crxsign"
+	"github.com/edsonmsantos/browser-bridge/extensionpack"
 	"github.com/edsonmsantos/browser-bridge/policymgr"
 )
 
@@ -17,6 +18,7 @@ type BrowserWizardStateResponse struct {
 	Browsers           []BrowserWizardEntry `json:"browsers"`
 	ExtensionConnected bool                 `json:"extensionConnected"`
 	UpdateBaseURL      string               `json:"updateBaseURL"`
+	Daemon             string               `json:"daemon,omitempty"` // "go" | "node" | "unknown"
 }
 
 type BrowserWizardEntry struct {
@@ -43,6 +45,11 @@ type RemovePolicyRequest struct {
 type RemovePolicyResponse struct {
 	OK     bool   `json:"ok"`
 	Target string `json:"target"`
+}
+
+type ExtractExtensionResponse struct {
+	OK   bool   `json:"ok"`
+	Path string `json:"path"`
 }
 
 func (s *Server) SetPolicyWriter(pw policymgr.PolicyWriter) {
@@ -77,6 +84,40 @@ func (s *Server) getEffectiveUpdateBaseURL() string {
 		port = 9223
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d/update", port)
+}
+
+// SetBrowserExtensionDir configura o diretório de extração da extensão (testes).
+// Vazio usa o padrão do extensionpack (~/.browser-bridge/extension).
+func (s *Server) SetBrowserExtensionDir(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.browserExtensionDir = dir
+}
+
+func (s *Server) getBrowserExtensionDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.browserExtensionDir
+}
+
+// POST /api/browser/extension/extract — extrai a extensão embutida no binário
+// para a pasta de instalação manual (idempotente, sempre atualiza os arquivos).
+func (s *Server) handleBrowserExtensionExtract(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	extractedPath, err := extensionpack.Extract(extensionpack.EmbeddedFS, s.getBrowserExtensionDir())
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": fmt.Sprintf("falha ao extrair extensão embutida: %s", err.Error()),
+		})
+		return
+	}
+
+	_ = json.NewEncoder(w).Encode(ExtractExtensionResponse{
+		OK:   true,
+		Path: extractedPath,
+	})
 }
 
 func (s *Server) checkAgentFound() bool {
@@ -124,6 +165,7 @@ func (s *Server) handleBrowserWizardState(w http.ResponseWriter, r *http.Request
 		Browsers:           browsers,
 		ExtensionConnected: status.ExtensionConnected,
 		UpdateBaseURL:      s.getEffectiveUpdateBaseURL(),
+		Daemon:             status.Daemon,
 	}
 
 	_ = json.NewEncoder(w).Encode(resp)

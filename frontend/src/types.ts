@@ -147,7 +147,7 @@ export interface AgentInfo {
 }
 
 export interface WSEvent {
-  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested'
+  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested' | 'update_available'
   sessionId?: string
   conversationId?: string
   messageChunk?: { text: string }
@@ -158,6 +158,16 @@ export interface WSEvent {
   turnDone?: { stopReason: string }
   error?: { msg: string }
   browserApproval?: { id: string; tool: string; summary: string; targetUrl: string }
+  update?: UpdateInfo
+}
+
+export interface UpdateInfo {
+  version: string
+  url: string
+  sha256: string
+  size: number
+  notes?: string
+  releasedAt?: string
 }
 
 export interface Artifact {
@@ -174,6 +184,29 @@ export interface DiagnosticsInfo {
   googleEmail: string | null
   dbOk: boolean
   port: number
+  appVersion?: string
+  os?: string
+  arch?: string
+  goVersion?: string
+  developerMode?: boolean
+  updateChannel?: string
+  report?: string
+}
+
+export interface RuntimeConfig {
+  developerMode: boolean
+  updateChannel: string
+  port: number
+  baseUrl: string
+  agent: string
+  autoUpdateCheck: boolean
+}
+
+export interface WorkspaceInstructionFile {
+  filename: string
+  path: string
+  content: string
+  exists: boolean
 }
 
 export interface OnboardingStatus {
@@ -196,6 +229,7 @@ export interface SavedPrompt {
   id: string
   title: string
   content: string
+  scope?: 'user' | 'dev'
   createdAt?: number
   updatedAt?: number
 }
@@ -231,6 +265,7 @@ export interface BrowserWizardState {
   browsers: BrowserWizardBrowser[]
   extensionConnected: boolean
   updateBaseURL: string
+  daemon?: string
 }
 
 export interface InstallPolicyResponse {

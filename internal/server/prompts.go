@@ -16,13 +16,25 @@ func (s *Server) handleListPrompts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	devMode := s.IsDeveloperMode()
+	if devMode {
+		_ = s.store.SeedDevPrompts()
+	}
+
 	list, err := s.store.ListSavedPrompts()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	filtered := make([]*store.SavedPrompt, 0, len(list))
+	for _, p := range list {
+		if p.Scope == "dev" && !devMode {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
 
-	_ = json.NewEncoder(w).Encode(list)
+	_ = json.NewEncoder(w).Encode(filtered)
 }
 
 // POST /api/prompts {title, content} (cria; title e content obrigatórios trimados → 400 se vazios)
@@ -36,6 +48,7 @@ func (s *Server) handleCreatePrompt(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title   string `json:"title"`
 		Content string `json:"content"`
+		Scope   string `json:"scope,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -49,9 +62,15 @@ func (s *Server) handleCreatePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scope := req.Scope
+	if scope == "" {
+		scope = "user"
+	}
+
 	p := &store.SavedPrompt{
 		Title:   titleTrimmed,
 		Content: req.Content,
+		Scope:   scope,
 	}
 
 	if err := s.store.SaveSavedPrompt(p); err != nil {

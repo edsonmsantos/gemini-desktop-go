@@ -163,17 +163,30 @@ func (s *Server) browserStatus(ctx context.Context) BrowserStatusResponse {
 		}
 	}
 
-	// 2. Se falhar ou der 404, tenta /api/query (daemon Node)
+	// 2. Se falhar ou der 404, tenta /api/query (daemon Node legado).
+	// O REST do Node não reporta o estado da extensão: nunca afirmar conexão.
 	respNode, errNode := s.doBridgeRequest(ctx, http.MethodGet, "/api/query?limit=1", nil, "")
 	if errNode == nil {
 		defer respNode.Body.Close()
+		if respNode.StatusCode == http.StatusOK {
+			return BrowserStatusResponse{
+				Connected:          true,
+				Mode:               "auto",
+				ExtensionConnected: false,
+				Port:               port,
+				ApprovalsPending:   0,
+				Daemon:             "node",
+				Reason:             "daemon Node legado não informa o estado da extensão; encerre-o para a ponte nativa assumir",
+			}
+		}
 		return BrowserStatusResponse{
-			Connected:          true,
+			Connected:          false,
 			Mode:               "auto",
-			ExtensionConnected: true,
+			ExtensionConnected: false,
 			Port:               port,
 			ApprovalsPending:   0,
-			Daemon:             "node",
+			Daemon:             "unknown",
+			Reason:             "porta ocupada por serviço que não é a ponte browser-bridge",
 		}
 	}
 

@@ -27,6 +27,7 @@ import (
 	"geminidesktop-go/internal/mcp"
 	"geminidesktop-go/internal/skills"
 	"geminidesktop-go/internal/store"
+	"geminidesktop-go/internal/updater"
 
 	"github.com/edsonmsantos/browser-bridge/policymgr"
 	"github.com/google/uuid"
@@ -106,12 +107,19 @@ type Server struct {
 	browserBridgePort          int
 	browserBridgeTokenPath     string
 	browserBridgeUpdateBaseURL string
+	browserExtensionDir        string
 	policyWriter               policymgr.PolicyWriter
 	screenshotsBaseDir         string
+	openFunc                   func(string) error // opener injetável (testes); nil usa browser.OpenFile
 
 	mcpClient *mcp.Client
 	mcpMu     sync.Mutex
 	mcpCache  mcpCacheEntry
+
+	devMu         sync.RWMutex
+	developerMode bool
+	updateChannel string
+	configPath    string
 }
 
 type mcpCacheEntry struct {
@@ -151,6 +159,7 @@ func NewServerV2(client *acp.Client, defaultCwd string, staticFS fs.FS, st *stor
 		turnTimeout:       900 * time.Second,
 		browserBridgePort: 9223,
 		mcpClient:         mcp.NewClient("agy"),
+		updateChannel:     "stable",
 	}
 
 	if s.client != nil {
@@ -505,6 +514,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("POST /api/export/pdf", s.handleExportPDF)
 	s.mux.HandleFunc("POST /api/open-url", s.handleOpenURL)
 	s.mux.HandleFunc("POST /api/artifacts/open", s.handleOpenArtifact)
+	s.mux.HandleFunc("POST /api/artifacts/reveal", s.handleRevealArtifact)
 	s.mux.HandleFunc("POST /api/files/content", s.handleFileContent)
 	s.mux.HandleFunc("POST /api/sources/resolve", s.handleResolveSources)
 
@@ -515,12 +525,21 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/browser/wizard/state", s.handleBrowserWizardState)
 	s.mux.HandleFunc("POST /api/browser/install-policy", s.handleBrowserInstallPolicy)
 	s.mux.HandleFunc("POST /api/browser/remove-policy", s.handleBrowserRemovePolicy)
+	s.mux.HandleFunc("POST /api/browser/extension/extract", s.handleBrowserExtensionExtract)
 
 	// Biblioteca de prompts salvos
 	s.mux.HandleFunc("GET /api/prompts", s.handleListPrompts)
 	s.mux.HandleFunc("POST /api/prompts", s.handleCreatePrompt)
 	s.mux.HandleFunc("PUT /api/prompts/{id}", s.handleUpdatePrompt)
 	s.mux.HandleFunc("DELETE /api/prompts/{id}", s.handleDeletePrompt)
+
+	// Modo Desenvolvedor e Configurações de Runtime
+	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
+	s.mux.HandleFunc("POST /api/config", s.handleUpdateConfig)
+
+	// Arquivos de instruções do workspace (GEMINI.md / AGENTS.md)
+	s.mux.HandleFunc("GET /api/workspace/instruction-file", s.handleGetWorkspaceInstructionFile)
+	s.mux.HandleFunc("POST /api/workspace/instruction-file", s.handleSaveWorkspaceInstructionFile)
 
 	// Pastas de conversas
 	s.mux.HandleFunc("GET /api/folders", s.handleListFolders)
@@ -563,7 +582,10 @@ func (s *Server) setupRoutes() {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":  "ok",
+		"version": updater.AppVersion,
+	})
 }
 
 // GET /api/agent-info
@@ -2101,6 +2123,24 @@ func (s *Server) BroadcastApprovalRequested(id, tool, summary, targetURL string)
 	})
 }
 
+// BroadcastUpdateAvailable envia notificação de atualização disponível para o frontend via WebSocket
+func (s *Server) BroadcastUpdateAvailable(info *updater.UpdateInfo) {
+	if info == nil {
+		return
+	}
+	s.broadcastJSON(map[string]interface{}{
+		"type": "update_available",
+		"update": map[string]interface{}{
+			"version":    info.Version,
+			"url":        info.URL,
+			"sha256":     info.SHA256,
+			"size":       info.Size,
+			"notes":      info.Notes,
+			"releasedAt": info.ReleasedAt,
+		},
+	})
+}
+
 var allowedArtifactExtensions = map[string]bool{
 	".pdf":  true,
 	".png":  true,
@@ -2117,18 +2157,10 @@ var allowedArtifactExtensions = map[string]bool{
 	".html": true,
 }
 
-// ValidateArtifactPath verifica se o arquivo está localizado em diretórios seguros autorizados
-// e retorna o caminho canônico absoluto validado resolvendo symlinks.
-func (s *Server) ValidateArtifactPath(path string) (string, error) {
-	cleanPath := filepath.Clean(strings.TrimSpace(path))
-	if !filepath.IsAbs(cleanPath) {
-		abs, err := filepath.Abs(cleanPath)
-		if err != nil {
-			return "", errors.New("caminho inválido")
-		}
-		cleanPath = abs
-	}
-
+// collectAllowedDirs monta a lista de diretórios autorizados para validação de
+// artefatos: pastas base do app, workspaces temporários, defaultCWD e os
+// workspaces registrados no store (pastas de conversas escolhidas pelo usuário).
+func (s *Server) collectAllowedDirs() []string {
 	home, _ := os.UserHomeDir()
 	var allowedDirs []string
 
@@ -2151,6 +2183,56 @@ func (s *Server) ValidateArtifactPath(path string) (string, error) {
 	}
 	allowedDirs = append(allowedDirs, filepath.Clean(s.getTempWorkspacesDir()))
 
+	if s.defaultCWD != "" && filepath.IsAbs(s.defaultCWD) {
+		allowedDirs = append(allowedDirs, filepath.Clean(s.defaultCWD))
+	}
+
+	// Workspaces recentes do store: CWDs de conversas em pastas reais do usuário.
+	// Só recebem TouchWorkspace de diretórios escolhidos explicitamente nos diálogos.
+	if s.store != nil {
+		if workspaces, err := s.store.ListWorkspaces(50); err == nil {
+			for _, ws := range workspaces {
+				cwd := strings.TrimSpace(ws.CWD)
+				if cwd == "" || !filepath.IsAbs(cwd) {
+					continue
+				}
+				clean := filepath.Clean(cwd)
+				dup := false
+				for _, d := range allowedDirs {
+					if d == clean {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					allowedDirs = append(allowedDirs, clean)
+				}
+			}
+		}
+	}
+	return allowedDirs
+}
+
+// ValidateArtifactPath verifica se o arquivo está localizado em diretórios seguros autorizados
+// e retorna o caminho canônico absoluto validado resolvendo symlinks.
+func (s *Server) ValidateArtifactPath(path string) (string, error) {
+	return s.resolveAllowedPath(path, false)
+}
+
+// resolveAllowedPath valida o caminho contra os diretórios autorizados resolvendo
+// symlinks. Com allowDir=true aceita que o alvo seja um diretório (ex.: "abrir na pasta").
+func (s *Server) resolveAllowedPath(path string, allowDir bool) (string, error) {
+	cleanPath := filepath.Clean(strings.TrimSpace(path))
+	if !filepath.IsAbs(cleanPath) {
+		abs, err := filepath.Abs(cleanPath)
+		if err != nil {
+			return "", errors.New("caminho inválido")
+		}
+		cleanPath = abs
+	}
+
+	allowedDirs := s.collectAllowedDirs()
+
 	// 1. Validação sintática: o caminho fornecido deve estar localizado em um diretório permitido
 	var allowedSyntactic bool
 	for _, dir := range allowedDirs {
@@ -2158,9 +2240,16 @@ func (s *Server) ValidateArtifactPath(path string) (string, error) {
 			continue
 		}
 		rel, err := filepath.Rel(dir, cleanPath)
-		if err == nil && !strings.HasPrefix(rel, "..") && rel != "." {
-			allowedSyntactic = true
-			break
+		if err == nil && !strings.HasPrefix(rel, "..") {
+			if rel == "." {
+				if allowDir {
+					allowedSyntactic = true
+					break
+				}
+			} else {
+				allowedSyntactic = true
+				break
+			}
 		}
 	}
 	if !allowedSyntactic {
@@ -2184,9 +2273,16 @@ func (s *Server) ValidateArtifactPath(path string) (string, error) {
 			realDir = dir
 		}
 		rel, err := filepath.Rel(realDir, realTarget)
-		if err == nil && !strings.HasPrefix(rel, "..") && rel != "." {
-			allowedResolved = true
-			break
+		if err == nil && !strings.HasPrefix(rel, "..") {
+			if rel == "." {
+				if allowDir {
+					allowedResolved = true
+					break
+				}
+			} else {
+				allowedResolved = true
+				break
+			}
 		}
 	}
 	if !allowedResolved {
@@ -2197,11 +2293,29 @@ func (s *Server) ValidateArtifactPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if fi.IsDir() {
+	if fi.IsDir() && !allowDir {
 		return "", ErrPathIsDir
 	}
 
 	return realTarget, nil
+}
+
+// SetPathOpener injeta a função usada para abrir caminhos no sistema (uso em testes)
+func (s *Server) SetPathOpener(fn func(string) error) {
+	s.mu.Lock()
+	s.openFunc = fn
+	s.mu.Unlock()
+}
+
+// openPath abre um caminho (arquivo ou diretório) no app/gerenciador padrão do sistema
+func (s *Server) openPath(path string) error {
+	s.mu.Lock()
+	opener := s.openFunc
+	s.mu.Unlock()
+	if opener != nil {
+		return opener(path)
+	}
+	return browser.OpenFile(path)
 }
 
 func (s *Server) handleOpenArtifact(w http.ResponseWriter, r *http.Request) {
@@ -2229,12 +2343,47 @@ func (s *Server) handleOpenArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := browser.OpenFile(cleanPath); err != nil {
+	if err := s.openPath(cleanPath); err != nil {
 		http.Error(w, fmt.Sprintf("falha ao abrir arquivo: %v", err), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// handleRevealArtifact abre a pasta do caminho informado no gerenciador de
+// arquivos do sistema ("abrir na pasta" do menu de contexto dos artefatos).
+func (s *Server) handleRevealArtifact(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	// Aceita caminho de arquivo (usa o diretório pai) ou de diretório (usa ele próprio)
+	target := strings.TrimSpace(req.Path)
+	if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
+		target = filepath.Dir(target)
+	}
+
+	dir, err := s.resolveAllowedPath(target, true)
+	if err != nil {
+		if os.IsNotExist(err) {
+			http.Error(w, "diretório não encontrado", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+
+	if err := s.openPath(dir); err != nil {
+		http.Error(w, fmt.Sprintf("falha ao abrir diretório: %v", err), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "dir": dir})
 }
 
 // Broadcast envia um frame JSON para todos os clientes conectados ao WebSocket

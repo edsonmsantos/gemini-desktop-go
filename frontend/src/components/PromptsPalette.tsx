@@ -51,6 +51,11 @@ const PromptItemRow: React.FC<PromptItemRowProps> = ({ prompt, isSelected, onSel
           <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {prompt.title}
           </span>
+          {prompt.scope === 'dev' && (
+            <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, backgroundColor: 'rgba(59, 130, 246, 0.2)', color: 'var(--accent-blue)', fontWeight: 700 }}>
+              DEV
+            </span>
+          )}
         </div>
         {singleLinePreview && (
           <span

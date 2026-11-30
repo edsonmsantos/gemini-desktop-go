@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"geminidesktop-go/internal/acp"
+	"geminidesktop-go/internal/updater"
 
 	"github.com/gorilla/websocket"
 )
@@ -59,6 +60,13 @@ func TestServer_HealthAndStreamPrompt(t *testing.T) {
 	}
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("esperava 200 em /api/health, obteve %d", res.StatusCode)
+	}
+	var healthMap map[string]string
+	if err := json.NewDecoder(res.Body).Decode(&healthMap); err != nil {
+		t.Fatalf("falha ao decodificar JSON de /api/health: %v", err)
+	}
+	if healthMap["version"] != updater.AppVersion {
+		t.Errorf("esperava versão %q em /api/health, obteve %q", updater.AppVersion, healthMap["version"])
 	}
 
 	// 2. Conectar WebSocket em /api/stream

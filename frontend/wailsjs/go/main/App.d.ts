@@ -6,6 +6,8 @@ export function GetConfig():Promise<main.AppConfigResponse>;
 
 export function GetServerURL():Promise<string>;
 
+export function InstallUpdate():Promise<void>;
+
 export function OpenArtifact(arg1:string):Promise<string>;
 
 export function Quit():Promise<void>;
@@ -15,5 +17,7 @@ export function SavePdfDialog(arg1:string,arg2:string):Promise<string>;
 export function SelectDirectory():Promise<string>;
 
 export function SelectFiles():Promise<Array<string>>;
+
+export function SetDeveloperMode(arg1:boolean):Promise<void>;
 
 export function Show():Promise<void>;

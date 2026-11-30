@@ -8,6 +8,7 @@ import { PermissionDialog } from './components/PermissionDialog'
 import { BrowserApprovalModal } from './components/BrowserApprovalModal'
 import { CommandCenterModal } from './components/CommandCenterModal'
 import { OnboardingModal } from './components/OnboardingModal'
+import { UpdateBanner } from './components/UpdateBanner'
 import {
   fetchAgentInfo,
   fetchOnboardingStatus,
@@ -28,6 +29,7 @@ import {
   fetchBrowserStatus,
   fetchBrowserApprovals,
   resolveBrowserApproval,
+  installUpdate,
   wsManager
 } from './api'
 import {
@@ -40,6 +42,7 @@ import {
   PermissionRequest,
   Plan,
   ToolCall,
+  UpdateInfo,
   Workspace,
   WSEvent
 } from './types'
@@ -91,6 +94,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   // Aprovações da Ponte do Navegador (Modo Ask)
   const [browserApprovals, setBrowserApprovals] = useState<BrowserApproval[]>([])
   const [browserApprovalsPending, setBrowserApprovalsPending] = useState<number>(0)
+
+  // Auto-Atualização
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null)
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState<boolean>(false)
 
   // Drag & drop nativo (Wails ≥ v2.16): caminhos absolutos dos arquivos soltos
   useEffect(() => {
@@ -187,6 +194,16 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     await resolveBrowserApproval(id, approve)
   }, [])
 
+  const handleInstallUpdate = useCallback(async () => {
+    setIsInstallingUpdate(true)
+    try {
+      await installUpdate()
+    } catch (err) {
+      console.error('[updater] falha ao aplicar atualização:', err)
+      setIsInstallingUpdate(false)
+    }
+  }, [])
+
   // Carregar dados iniciais do backend
   const loadInitialData = useCallback(async () => {
     // 1. Info da conta / agente
@@ -257,7 +274,12 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
   // Processar eventos de WebSocket
   const handleWSEvent = useCallback((event: WSEvent) => {
-    // 0. Evento de push para aprovação do navegador (Bridge)
+    // 0. Eventos de push (atualizações e aprovações do navegador)
+    if (event.type === 'update_available' && event.update) {
+      setAvailableUpdate(event.update)
+      return
+    }
+
     if (event.type === 'browser_approval_requested') {
       void fetchBrowserApprovals().then((list) => {
         setBrowserApprovals(list)
@@ -890,6 +912,14 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       <OnboardingModal
         isOpen={isOnboardingOpen}
         onClose={() => setIsOnboardingOpen(false)}
+      />
+
+      {/* Banner de Atualização Disponível */}
+      <UpdateBanner
+        update={availableUpdate}
+        onInstall={handleInstallUpdate}
+        onDismiss={() => setAvailableUpdate(null)}
+        isInstalling={isInstallingUpdate}
       />
     </div>
   )

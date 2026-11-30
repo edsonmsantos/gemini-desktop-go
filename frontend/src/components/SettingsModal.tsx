@@ -1,7 +1,20 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { CloseIcon, GlobeIcon, RefreshIcon, SpinnerIcon } from './icons'
-import { MCPServer, SavedPrompt, Skill } from '../types'
-import { fetchMCPServers, fetchSkills, toggleMCPServer, fetchSavedPrompts, createSavedPrompt, updateSavedPrompt, deleteSavedPrompt } from '../api'
+import { DiagnosticsInfo, MCPServer, SavedPrompt, Skill, WorkspaceInstructionFile } from '../types'
+import {
+  fetchMCPServers,
+  fetchSkills,
+  toggleMCPServer,
+  fetchSavedPrompts,
+  createSavedPrompt,
+  updateSavedPrompt,
+  deleteSavedPrompt,
+  getRuntimeConfig,
+  updateRuntimeConfig,
+  getWorkspaceInstructionFile,
+  saveWorkspaceInstructionFile,
+  fetchDiagnostics
+} from '../api'
 import { BrowserSetupWizard } from './BrowserSetupWizard'
 
 interface SettingsModalProps {
@@ -11,7 +24,7 @@ interface SettingsModalProps {
   agentCmd: string
   theme: 'dark' | 'light'
   onToggleTheme: () => void
-  initialTab?: 'general' | 'mcp' | 'skills' | 'prompts' | 'browser'
+  initialTab?: 'general' | 'mcp' | 'skills' | 'prompts' | 'browser' | 'developer'
   cwd?: string
 }
 
@@ -25,7 +38,134 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'general',
   cwd
 }) => {
-  const [activeTab, setActiveTab] = useState<'general' | 'mcp' | 'skills' | 'prompts' | 'browser'>(initialTab)
+  const [activeTab, setActiveTab] = useState<'general' | 'mcp' | 'skills' | 'prompts' | 'browser' | 'developer'>(initialTab)
+
+  // Estado do Modo Desenvolvedor
+  const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(false)
+  const [updateChannel, setUpdateChannel] = useState<string>('stable')
+  const [isSavingDevConfig, setIsSavingDevConfig] = useState<boolean>(false)
+
+  // Diagnóstico
+  const [diagnosticsInfo, setDiagnosticsInfo] = useState<DiagnosticsInfo | null>(null)
+  const [isLoadingDiagnostics, setIsLoadingDiagnostics] = useState<boolean>(false)
+  const [copiedReport, setCopiedReport] = useState<boolean>(false)
+
+  // Arquivo de Instruções
+  const [instructionFile, setInstructionFile] = useState<WorkspaceInstructionFile | null>(null)
+  const [instructionContent, setInstructionContent] = useState<string>('')
+  const [selectedInstructionName, setSelectedInstructionName] = useState<'GEMINI.md' | 'AGENTS.md'>('GEMINI.md')
+  const [isLoadingInstruction, setIsLoadingInstruction] = useState<boolean>(false)
+  const [isSavingInstruction, setIsSavingInstruction] = useState<boolean>(false)
+  const [instructionToast, setInstructionToast] = useState<string | null>(null)
+
+  // Carrega configuração de runtime (DeveloperMode e UpdateChannel)
+  const loadDevConfig = useCallback(async () => {
+    try {
+      const cfg = await getRuntimeConfig()
+      setIsDeveloperMode(Boolean(cfg.developerMode))
+      setUpdateChannel(cfg.updateChannel || 'stable')
+    } catch {
+      // Ignora silenciosamente se o endpoint falhar
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isOpen) {
+      loadDevConfig()
+    }
+  }, [isOpen, loadDevConfig])
+
+  // Alterna o Modo Desenvolvedor
+  const handleToggleDeveloperMode = async () => {
+    setIsSavingDevConfig(true)
+    const nextVal = !isDeveloperMode
+    try {
+      await updateRuntimeConfig({ developerMode: nextVal })
+      setIsDeveloperMode(nextVal)
+      if (window.go?.main?.App?.SetDeveloperMode) {
+        await window.go.main.App.SetDeveloperMode(nextVal).catch(() => {})
+      }
+    } catch (err) {
+      console.error('Falha ao alternar modo desenvolvedor:', err)
+    } finally {
+      setIsSavingDevConfig(false)
+    }
+  }
+
+  // Alterna o Canal de Atualizações
+  const handleChangeChannel = async (newChannel: string) => {
+    setIsSavingDevConfig(true)
+    try {
+      await updateRuntimeConfig({ updateChannel: newChannel })
+      setUpdateChannel(newChannel)
+    } catch (err) {
+      console.error('Falha ao atualizar canal:', err)
+    } finally {
+      setIsSavingDevConfig(false)
+    }
+  }
+
+  // Carrega dados de diagnóstico
+  const loadDiagnostics = useCallback(async () => {
+    setIsLoadingDiagnostics(true)
+    try {
+      const info = await fetchDiagnostics()
+      setDiagnosticsInfo(info)
+    } catch (err) {
+      console.error('Falha ao carregar diagnósticos:', err)
+    } finally {
+      setIsLoadingDiagnostics(false)
+    }
+  }, [])
+
+  // Carrega arquivo de instruções do workspace
+  const loadWorkspaceInstruction = useCallback(async () => {
+    setIsLoadingInstruction(true)
+    try {
+      const res = await getWorkspaceInstructionFile(cwd)
+      setInstructionFile(res)
+      setInstructionContent(res.content)
+      if (res.filename === 'AGENTS.md' || res.filename === 'GEMINI.md') {
+        setSelectedInstructionName(res.filename)
+      }
+    } catch (err) {
+      console.error('Falha ao carregar arquivo de instruções:', err)
+    } finally {
+      setIsLoadingInstruction(false)
+    }
+  }, [cwd])
+
+  // Salva arquivo de instruções do workspace
+  const handleSaveInstruction = async () => {
+    if (!cwd) return
+    setIsSavingInstruction(true)
+    try {
+      await saveWorkspaceInstructionFile(cwd, selectedInstructionName, instructionContent)
+      setInstructionToast('Arquivo de instruções salvo com sucesso!')
+      setTimeout(() => setInstructionToast(null), 3000)
+    } catch (err) {
+      setInstructionToast(err instanceof Error ? err.message : 'Falha ao salvar arquivo')
+      setTimeout(() => setInstructionToast(null), 4000)
+    } finally {
+      setIsSavingInstruction(false)
+    }
+  }
+
+  // Copia relatório de diagnóstico em 1 clique
+  const handleCopyReport = () => {
+    if (diagnosticsInfo?.report) {
+      navigator.clipboard.writeText(diagnosticsInfo.report)
+      setCopiedReport(true)
+      setTimeout(() => setCopiedReport(false), 2500)
+    }
+  }
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'developer') {
+      loadDiagnostics()
+      loadWorkspaceInstruction()
+    }
+  }, [isOpen, activeTab, loadDiagnostics, loadWorkspaceInstruction])
 
   useEffect(() => {
     if (isOpen && initialTab) {
@@ -237,7 +377,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div
         style={{
-          width: activeTab === 'mcp' || activeTab === 'prompts' || activeTab === 'browser' ? 620 : 480,
+          width: activeTab === 'mcp' || activeTab === 'prompts' || activeTab === 'browser' || activeTab === 'developer' ? 620 : 480,
           maxWidth: '92vw',
           maxHeight: '85vh',
           backgroundColor: 'var(--bg-modal)',
@@ -410,6 +550,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <GlobeIcon size={14} />
             <span>Navegador</span>
           </button>
+          {isDeveloperMode && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('developer')}
+              style={{
+                padding: '6px 14px',
+                borderRadius: 14,
+                fontSize: 13,
+                fontWeight: 600,
+                backgroundColor: activeTab === 'developer' ? 'var(--bg-pill-hover)' : 'transparent',
+                color: activeTab === 'developer' ? 'var(--accent-blue)' : 'var(--text-muted)',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                transition: 'background 0.15s, color 0.15s'
+              }}
+            >
+              <span>Desenvolvedor</span>
+              <span
+                style={{
+                  fontSize: 10,
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  backgroundColor: 'rgba(59, 130, 246, 0.2)',
+                  color: 'var(--accent-blue)',
+                  fontWeight: 700
+                }}
+              >
+                DEV
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Conteúdo da Aba Geral */}
@@ -498,6 +672,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
               >
                 Ao fechar a janela no botão <strong>X</strong>, o Gemini Desktop minimiza para a bandeja do sistema para manter o servidor do <strong>Browser Bridge (porta 9223)</strong> ativo e conectado aos seus navegadores.
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Recursos Avançados
+              </label>
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '12px 14px',
+                  borderRadius: 8,
+                  backgroundColor: 'var(--bg-sidebar)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>Modo Desenvolvedor</span>
+                    {isDeveloperMode && (
+                      <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, backgroundColor: 'rgba(59, 130, 246, 0.2)', color: 'var(--accent-blue)', fontWeight: 700 }}>
+                        ATIVADO
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.4 }}>
+                    Habilita diagnóstico em 1 clique, canal de testes (dev) e editor de GEMINI.md/AGENTS.md.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleDeveloperMode}
+                  disabled={isSavingDevConfig}
+                  style={{
+                    padding: '6px 14px',
+                    borderRadius: 16,
+                    backgroundColor: isDeveloperMode ? 'var(--accent-blue)' : 'var(--bg-pill)',
+                    border: '1px solid ' + (isDeveloperMode ? 'var(--accent-blue)' : 'var(--border-card)'),
+                    color: isDeveloperMode ? '#ffffff' : 'var(--text-primary)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  {isDeveloperMode ? 'Ligado' : 'Desligado'}
+                </button>
               </div>
             </div>
 
@@ -1135,8 +1360,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {p.title}
+                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>{p.title}</span>
+                          {p.scope === 'dev' && (
+                            <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, backgroundColor: 'rgba(59, 130, 246, 0.2)', color: 'var(--accent-blue)', fontWeight: 700 }}>
+                              DEV
+                            </span>
+                          )}
                         </div>
                         <div
                           style={{
@@ -1204,6 +1434,198 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {activeTab === 'browser' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
             <BrowserSetupWizard isEmbeddedInModal={true} />
+          </div>
+        )}
+
+        {/* Conteúdo da Aba Desenvolvedor */}
+        {activeTab === 'developer' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+            {/* Seção 1: Diagnóstico em 1 Clique */}
+            <div style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                  Diagnóstico do Sistema
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyReport}
+                  disabled={isLoadingDiagnostics}
+                  style={{
+                    padding: '6px 14px',
+                    borderRadius: 8,
+                    backgroundColor: copiedReport ? 'var(--status-completed)' : 'var(--bg-pill)',
+                    border: '1px solid var(--border-card)',
+                    color: copiedReport ? '#ffffff' : 'var(--text-primary)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s'
+                  }}
+                >
+                  {copiedReport ? '✓ Copiado!' : '📋 Copiar Relatório'}
+                </button>
+              </div>
+
+              {diagnosticsInfo ? (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12 }}>
+                  <div style={{ color: 'var(--text-muted)' }}>Versão do App: <strong style={{ color: 'var(--text-primary)' }}>{diagnosticsInfo.appVersion || '0.4.1'}</strong></div>
+                  <div style={{ color: 'var(--text-muted)' }}>Ambiente: <strong style={{ color: 'var(--text-primary)' }}>{diagnosticsInfo.os}/{diagnosticsInfo.arch}</strong></div>
+                  <div style={{ color: 'var(--text-muted)' }}>Agente ACP: <strong style={{ color: diagnosticsInfo.agentAlive ? 'var(--status-completed)' : 'var(--status-failed)' }}>{diagnosticsInfo.agentAlive ? 'Ativo' : 'Inativo'} ({diagnosticsInfo.agentBinary})</strong></div>
+                  <div style={{ color: 'var(--text-muted)' }}>Banco SQLite: <strong style={{ color: diagnosticsInfo.dbOk ? 'var(--status-completed)' : 'var(--status-failed)' }}>{diagnosticsInfo.dbOk ? 'OK' : 'Falha'}</strong></div>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {isLoadingDiagnostics ? 'Carregando diagnósticos...' : 'Nenhum dado disponível.'}
+                </div>
+              )}
+            </div>
+
+            {/* Seção 2: Canal do Updater */}
+            <div style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Canal de Atualizações
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                    Canal de distribuição para busca de novas versões do aplicativo.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeChannel('stable')}
+                    disabled={isSavingDevConfig}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontWeight: updateChannel === 'stable' ? 600 : 400,
+                      backgroundColor: updateChannel === 'stable' ? 'var(--accent-blue)' : 'var(--bg-pill)',
+                      border: '1px solid ' + (updateChannel === 'stable' ? 'var(--accent-blue)' : 'var(--border-card)'),
+                      color: updateChannel === 'stable' ? '#ffffff' : 'var(--text-primary)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Estável
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeChannel('dev')}
+                    disabled={isSavingDevConfig}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontWeight: updateChannel === 'dev' ? 600 : 400,
+                      backgroundColor: updateChannel === 'dev' ? 'var(--accent-blue)' : 'var(--bg-pill)',
+                      border: '1px solid ' + (updateChannel === 'dev' ? 'var(--accent-blue)' : 'var(--border-card)'),
+                      color: updateChannel === 'dev' ? '#ffffff' : 'var(--text-primary)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Dev (Pré-release)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Seção 3: Editor de GEMINI.md / AGENTS.md */}
+            <div style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Instruções do Workspace Ativo
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, fontFamily: 'var(--font-mono)' }}>
+                    {cwd || 'Workspace padrão'} {instructionFile?.exists ? '• (carregado do disco)' : '• (novo arquivo)'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInstructionName('GEMINI.md')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontWeight: selectedInstructionName === 'GEMINI.md' ? 600 : 400,
+                      backgroundColor: selectedInstructionName === 'GEMINI.md' ? 'var(--bg-pill-hover)' : 'transparent',
+                      border: '1px solid ' + (selectedInstructionName === 'GEMINI.md' ? 'var(--border-card)' : 'transparent'),
+                      color: selectedInstructionName === 'GEMINI.md' ? 'var(--text-primary)' : 'var(--text-muted)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    GEMINI.md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInstructionName('AGENTS.md')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontWeight: selectedInstructionName === 'AGENTS.md' ? 600 : 400,
+                      backgroundColor: selectedInstructionName === 'AGENTS.md' ? 'var(--bg-pill-hover)' : 'transparent',
+                      border: '1px solid ' + (selectedInstructionName === 'AGENTS.md' ? 'var(--border-card)' : 'transparent'),
+                      color: selectedInstructionName === 'AGENTS.md' ? 'var(--text-primary)' : 'var(--text-muted)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    AGENTS.md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveInstruction}
+                    disabled={isSavingInstruction || !cwd}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 6,
+                      backgroundColor: 'var(--accent-blue)',
+                      border: 'none',
+                      color: '#ffffff',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: cwd ? 'pointer' : 'not-allowed',
+                      opacity: cwd ? 1 : 0.6
+                    }}
+                  >
+                    {isSavingInstruction ? 'Salvando...' : '💾 Salvar'}
+                  </button>
+                </div>
+              </div>
+
+              {instructionToast && (
+                <div style={{ fontSize: 12, padding: '6px 10px', borderRadius: 6, backgroundColor: 'rgba(52, 168, 83, 0.15)', color: 'var(--status-completed)' }}>
+                  {instructionToast}
+                </div>
+              )}
+
+              {isLoadingInstruction ? (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: 20, textAlign: 'center' }}>
+                  Carregando arquivo de instruções...
+                </div>
+              ) : (
+                <textarea
+                  value={instructionContent}
+                  onChange={(e) => setInstructionContent(e.target.value)}
+                  placeholder={`Insira diretrizes e regras em Markdown para ${selectedInstructionName}...`}
+                  style={{
+                    width: '100%',
+                    height: 160,
+                    padding: 10,
+                    borderRadius: 8,
+                    border: '1px solid var(--border-subtle)',
+                    backgroundColor: 'var(--bg-code)',
+                    color: 'var(--text-primary)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    lineHeight: 1.5,
+                    resize: 'vertical'
+                  }}
+                />
+              )}
+            </div>
           </div>
         )}
 

@@ -6,7 +6,7 @@ import { ToolCallCard } from './ToolCallCard'
 import { TodoPanel } from './TodoPanel'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ArtifactViewerModal } from './ArtifactViewerModal'
-import { fetchArtifacts, openExternalURL } from '../api'
+import { fetchArtifacts, openArtifactFolder, openExternalURL } from '../api'
 import { GeminiSparkle, RefreshIcon } from './icons'
 import { Artifact, Message, Model, ModesInfo, PermissionRequest, Plan, ToolCall } from '../types'
 
@@ -198,17 +198,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const [viewerArtifact, setViewerArtifact] = useState<Artifact | null>(null)
 
-  const handleOpenArtifact = (path: string) => {
-    void openExternalURL(path)
+  // Menu de contexto (botão direito) sobre um artefato
+  const [artifactMenu, setArtifactMenu] = useState<{ artifact: Artifact; x: number; y: number } | null>(null)
+
+  // Toast de feedback (ex.: falha ao abrir arquivo/pasta)
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+  const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    setToast(msg)
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000)
+  }
+
+  const handleOpenArtifact = async (path: string) => {
+    const ok = await openExternalURL(path)
+    if (!ok) showToast('Não foi possível abrir o arquivo')
+  }
+
+  const handleRevealArtifact = async (path: string) => {
+    const ok = await openArtifactFolder(path)
+    if (!ok) showToast('Não foi possível abrir a pasta')
   }
 
   const handleArtifactItemClick = (artifact: Artifact) => {
+    setArtifactMenu(null)
     if (isPreviewable(artifact.name)) {
       setViewerArtifact(artifact)
     } else {
-      handleOpenArtifact(artifact.path)
+      void handleOpenArtifact(artifact.path)
     }
   }
+
+  // Fecha o menu de contexto ao clicar fora ou pressionar Escape
+  useEffect(() => {
+    if (!artifactMenu) return
+    const close = () => setArtifactMenu(null)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [artifactMenu])
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Scroll automático para a última mensagem
@@ -317,6 +351,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     key={a.path}
                     type="button"
                     onClick={() => handleArtifactItemClick(a)}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      setArtifactMenu({ artifact: a, x: e.clientX, y: e.clientY })
+                    }}
                     title={`${a.path}
 ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir no app padrão'}`}
                     style={{
@@ -469,6 +507,96 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
           artifact={viewerArtifact}
           onClose={() => setViewerArtifact(null)}
         />
+      )}
+
+      {/* Menu de contexto dos artefatos */}
+      {artifactMenu && (
+        <div
+          style={{
+            position: 'fixed',
+            left: Math.min(artifactMenu.x, window.innerWidth - 230),
+            top: Math.min(artifactMenu.y, window.innerHeight - 100),
+            zIndex: 10000,
+            minWidth: 210,
+            backgroundColor: 'var(--bg-modal)',
+            border: '1px solid var(--border-card)',
+            borderRadius: 10,
+            boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
+            padding: 4,
+            display: 'flex',
+            flexDirection: 'column'
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => handleArtifactItemClick(artifactMenu.artifact)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '7px 10px',
+              border: 'none',
+              borderRadius: 6,
+              backgroundColor: 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: 12,
+              textAlign: 'left',
+              cursor: 'pointer'
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-pill)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+          >
+            {artifactIcon(artifactMenu.artifact.name)} Abrir no app padrão
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setArtifactMenu(null)
+              void handleRevealArtifact(artifactMenu.artifact.path)
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '7px 10px',
+              border: 'none',
+              borderRadius: 6,
+              backgroundColor: 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: 12,
+              textAlign: 'left',
+              cursor: 'pointer'
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-pill)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+          >
+            📁 Abrir na pasta
+          </button>
+        </div>
+      )}
+
+      {/* Toast de feedback */}
+      {toast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 24,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 10001,
+            padding: '8px 16px',
+            borderRadius: 12,
+            backgroundColor: 'var(--bg-modal)',
+            border: '1px solid var(--border-card)',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+            color: 'var(--text-primary)',
+            fontSize: 12,
+            whiteSpace: 'nowrap'
+          }}
+        >
+          {toast}
+        </div>
       )}
     </div>
   )

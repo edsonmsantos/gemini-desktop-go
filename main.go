@@ -18,6 +18,7 @@ import (
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
+	"geminidesktop-go/internal/updater"
 	"path/filepath"
 )
 
@@ -26,6 +27,15 @@ func init() {
 }
 
 func main() {
+	// Guard do modo helper de atualização
+	if updater.HandleCLIUpdate(os.Args[1:]) {
+		return
+	}
+	if self, err := updater.SelfPath(); err == nil {
+		_ = updater.RecoverInterrupted(self)
+		defer updater.DeleteStaleBackup(self)
+	}
+
 	var (
 		portFlag    int
 		cliPathFlag string
@@ -112,6 +122,8 @@ func main() {
 	if cfg.BrowserBridgeUpdateBaseURL != "" {
 		srv.SetBrowserBridgeUpdateBaseURL(cfg.BrowserBridgeUpdateBaseURL)
 	}
+	srv.SetDeveloperMode(cfg.IsDeveloperMode())
+	srv.SetUpdateChannel(cfg.GetUpdateChannel())
 
 	stopBridge, err := bridge.StartInProcess(cfg)
 	if err != nil {
@@ -136,6 +148,26 @@ func main() {
 			log.Fatalf("[erro] Falha no servidor HTTP: %v", err)
 		}
 	}()
+
+	if cfg.AutoUpdateEnabled() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			rawURL := updater.ResolveBaseURL(cfg.GetUpdateBaseURL())
+			if rawURL == "" {
+				return
+			}
+			checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			channel := "stable"
+			if srv != nil {
+				channel = srv.GetUpdateChannel()
+			}
+			info, err := updater.CheckUpdateWithChannel(checkCtx, rawURL, updater.AppVersion, channel)
+			if err == nil && info != nil {
+				log.Printf("[updater] nova versão disponível: %s (atual: %s). Acesse: %s", info.Version, updater.AppVersion, info.URL)
+			}
+		}()
+	}
 
 	<-sigCh
 	log.Println("[GeminiDesktop] Encerrando servidor e liberando recursos...")

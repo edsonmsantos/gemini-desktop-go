@@ -10,6 +10,10 @@ export function GetServerURL() {
   return window['go']['main']['App']['GetServerURL']();
 }
 
+export function InstallUpdate() {
+  return window['go']['main']['App']['InstallUpdate']();
+}
+
 export function OpenArtifact(arg1) {
   return window['go']['main']['App']['OpenArtifact'](arg1);
 }
@@ -28,6 +32,10 @@ export function SelectDirectory() {
 
 export function SelectFiles() {
   return window['go']['main']['App']['SelectFiles']();
+}
+
+export function SetDeveloperMode(arg1) {
+  return window['go']['main']['App']['SetDeveloperMode'](arg1);
 }
 
 export function Show() {

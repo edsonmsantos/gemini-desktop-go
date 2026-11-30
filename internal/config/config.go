@@ -30,8 +30,25 @@ type Config struct {
 	BrowserBridgeTokenPath     string      `json:"browserBridgeTokenPath,omitempty"`
 	BrowserBridgeInProcess     *bool       `json:"browserBridgeInProcess,omitempty"`
 	BrowserBridgeUpdateBaseURL string      `json:"browserBridgeUpdateBaseURL,omitempty"`
+	UpdateBaseURL              string      `json:"updateBaseURL,omitempty"`
+	AutoUpdateCheck            *bool       `json:"autoUpdateCheck,omitempty"` // nil = habilitado (default true)
+	UpdateChannel              string      `json:"updateChannel,omitempty"`   // "stable" (default) ou "dev"
+	DeveloperMode              *bool       `json:"developerMode,omitempty"`   // nil ou false = desligado (default), true = ligado
 	ScreenshotsBaseDir         string      `json:"screenshotsBaseDir,omitempty"`
 	UserSkillsDir              string      `json:"userSkillsDir,omitempty"`
+}
+
+// IsDeveloperMode retorna se o modo desenvolvedor está ativo (default false)
+func (c *Config) IsDeveloperMode() bool {
+	return c != nil && c.DeveloperMode != nil && *c.DeveloperMode
+}
+
+// GetUpdateChannel retorna o canal configurado ("stable" por padrão, ou "dev")
+func (c *Config) GetUpdateChannel() string {
+	if c == nil || c.UpdateChannel == "" {
+		return "stable"
+	}
+	return c.UpdateChannel
 }
 
 // GetScreenshotsBaseDir retorna o diretório base configurado para screenshots
@@ -66,6 +83,26 @@ func (c *Config) BridgeInProcess() bool {
 // NotificationsEnabled retorna se notificações nativas de fim de turno estão habilitadas
 func (c *Config) NotificationsEnabled() bool {
 	return c == nil || c.Notifications == nil || *c.Notifications
+}
+
+// AutoUpdateEnabled retorna se a verificação automática de atualizações está habilitada (padrão true)
+func (c *Config) AutoUpdateEnabled() bool {
+	return c == nil || c.AutoUpdateCheck == nil || *c.AutoUpdateCheck
+}
+
+// GetUpdateBaseURL retorna a URL base configurada para o serviço de atualizações.
+// Precedência de campos: UpdateBaseURL > BrowserBridgeUpdateBaseURL > "".
+func (c *Config) GetUpdateBaseURL() string {
+	if c == nil {
+		return ""
+	}
+	if c.UpdateBaseURL != "" {
+		return c.UpdateBaseURL
+	}
+	if c.BrowserBridgeUpdateBaseURL != "" {
+		return c.BrowserBridgeUpdateBaseURL
+	}
+	return ""
 }
 
 // TurnTimeout retorna o timeout configurado para um turno.
@@ -235,3 +272,42 @@ func LoadOrInit(customPath string) (*Config, error) {
 	}
 	return cfg, nil
 }
+
+// Save grava a configuração em disco com garantia atômica (arquivo temporário + rename).
+// Se customPath for vazio, salva em ConfigFilePath().
+func (c *Config) Save(customPath string) error {
+	if c == nil {
+		return fmt.Errorf("configuração nula não pode ser salva")
+	}
+	path := customPath
+	if path == "" {
+		p, err := ConfigFilePath()
+		if err != nil {
+			return err
+		}
+		path = p
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("falha ao criar diretório para config: %w", err)
+	}
+
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return fmt.Errorf("falha ao serializar config: %w", err)
+	}
+
+	tmpFile := filepath.Join(dir, fmt.Sprintf(".config.tmp-%d", time.Now().UnixNano()))
+	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+		return fmt.Errorf("falha ao escrever arquivo temporário: %w", err)
+	}
+
+	if err := os.Rename(tmpFile, path); err != nil {
+		_ = os.Remove(tmpFile)
+		return fmt.Errorf("falha ao renomear config temporária para %s: %w", path, err)
+	}
+
+	return nil
+}
+

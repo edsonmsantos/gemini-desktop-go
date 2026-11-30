@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
 	stdRuntime "runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
+	"geminidesktop-go/internal/updater"
 
 	"github.com/pkg/browser"
 	"github.com/wailsapp/wails/v2"
@@ -41,24 +44,28 @@ var appIconIco []byte
 
 // AppConfigResponse expõe detalhes da configuração para a UI
 type AppConfigResponse struct {
-	Port    int    `json:"port"`
-	BaseURL string `json:"baseUrl"`
-	Agent   string `json:"agent"`
-	Token   string `json:"token"`
+	Port          int    `json:"port"`
+	BaseURL       string `json:"baseUrl"`
+	Agent         string `json:"agent"`
+	Token         string `json:"token"`
+	DeveloperMode bool   `json:"developerMode"`
+	UpdateChannel string `json:"updateChannel"`
 }
 
 // App encapsula o estado para o runtime do Wails
 type App struct {
-	ctx          context.Context
-	client       *acp.Client
-	store        *store.Store
-	server       *server.Server
-	httpServer   *http.Server
-	port         int
-	sessionToken string
-	cfg          *config.Config
-	bridgeStop   func()
-	trayStop     func()
+	ctx                  context.Context
+	client               *acp.Client
+	store                *store.Store
+	server               *server.Server
+	httpServer           *http.Server
+	port                 int
+	sessionToken         string
+	cfg                  *config.Config
+	bridgeStop           func()
+	trayStop             func()
+	updateMu             sync.Mutex
+	downloadedUpdatePath string
 }
 
 // NewApp cria uma nova instância de App Wails
@@ -71,6 +78,30 @@ func (a *App) Quit() {
 	if a.ctx != nil {
 		wailsRuntime.Quit(a.ctx)
 	}
+}
+
+// InstallUpdate aplica a atualização previamente baixada e encerra a aplicação com segurança
+func (a *App) InstallUpdate() error {
+	a.updateMu.Lock()
+	newBin := a.downloadedUpdatePath
+	a.updateMu.Unlock()
+	if newBin == "" {
+		return fmt.Errorf("nenhuma atualização baixada pronta para instalação")
+	}
+	self, err := updater.SelfPath()
+	if err != nil {
+		return fmt.Errorf("falha ao resolver caminho do executável: %w", err)
+	}
+	if err := updater.SpawnApplyAndQuit(self, newBin); err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		if a.ctx != nil {
+			wailsRuntime.Quit(a.ctx)
+		}
+	}()
+	return nil
 }
 
 // Show exibe e desminimiza a janela principal trazendo-a para o primeiro plano
@@ -99,12 +130,45 @@ func (a *App) GetConfig() AppConfigResponse {
 	if a.cfg != nil {
 		agentCmd = a.cfg.Agent.Command
 	}
-	return AppConfigResponse{
-		Port:    a.port,
-		BaseURL: fmt.Sprintf("http://127.0.0.1:%d", a.port),
-		Agent:   agentCmd,
-		Token:   a.sessionToken,
+	devMode := false
+	channel := "stable"
+	if a.server != nil {
+		devMode = a.server.IsDeveloperMode()
+		channel = a.server.GetUpdateChannel()
+	} else if a.cfg != nil {
+		devMode = a.cfg.IsDeveloperMode()
+		channel = a.cfg.GetUpdateChannel()
 	}
+	return AppConfigResponse{
+		Port:          a.port,
+		BaseURL:       fmt.Sprintf("http://127.0.0.1:%d", a.port),
+		Agent:         agentCmd,
+		Token:         a.sessionToken,
+		DeveloperMode: devMode,
+		UpdateChannel: channel,
+	}
+}
+
+// SetDeveloperMode permite alternar o modo desenvolvedor e persistir
+func (a *App) SetDeveloperMode(enabled bool) error {
+	if a.server != nil {
+		a.server.SetDeveloperMode(enabled)
+	}
+	cfgPath, err := config.ConfigFilePath()
+	if err != nil {
+		return err
+	}
+	// Recarrega do disco para preservar outros campos modificados em runtime (como UpdateChannel)
+	latestCfg, err := config.LoadOrInit(cfgPath)
+	if err != nil {
+		return err
+	}
+	latestCfg.DeveloperMode = &enabled
+	if a.cfg != nil {
+		a.cfg.DeveloperMode = &enabled
+		a.cfg.UpdateChannel = latestCfg.UpdateChannel
+	}
+	return latestCfg.Save(cfgPath)
 }
 
 // SelectDirectory abre o seletor nativo de diretórios
@@ -239,6 +303,8 @@ func (a *App) startup(ctx context.Context) {
 	if cfg.BrowserBridgeUpdateBaseURL != "" {
 		a.server.SetBrowserBridgeUpdateBaseURL(cfg.BrowserBridgeUpdateBaseURL)
 	}
+	a.server.SetDeveloperMode(cfg.IsDeveloperMode())
+	a.server.SetUpdateChannel(cfg.GetUpdateChannel())
 
 	// Gera token efêmero de autorização para a sessão da aplicação
 	sessionToken := server.GenerateSessionToken()
@@ -323,6 +389,62 @@ func (a *App) startup(ctx context.Context) {
 	})
 	startTray()
 	a.trayStop = stopTray
+
+	if self, err := updater.SelfPath(); err == nil {
+		updater.DeleteStaleBackup(self)
+	}
+
+	// Verificação automática de atualização em segundo plano
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+
+		if a.cfg == nil || !a.cfg.AutoUpdateEnabled() {
+			return
+		}
+
+		rawURL := updater.ResolveBaseURL(a.cfg.GetUpdateBaseURL())
+		if rawURL == "" {
+			return
+		}
+
+		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		channel := "stable"
+		if a.server != nil {
+			channel = a.server.GetUpdateChannel()
+		} else if a.cfg != nil {
+			channel = a.cfg.GetUpdateChannel()
+		}
+		info, err := updater.CheckUpdateWithChannel(checkCtx, rawURL, updater.AppVersion, channel)
+		if err != nil || info == nil {
+			return
+		}
+
+		log.Printf("[updater] nova versão %s encontrada (atual: %s). Iniciando download...", info.Version, updater.AppVersion)
+
+		dlCtx, dlCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer dlCancel()
+
+		newBin, err := updater.DownloadUpdate(dlCtx, info, updater.UpdatesDir())
+		if err != nil {
+			log.Printf("[updater] aviso: falha ao baixar atualização: %v", err)
+			return
+		}
+
+		log.Printf("[updater] versão %s baixada e verificada com sucesso em %s", info.Version, newBin)
+		a.updateMu.Lock()
+		a.downloadedUpdatePath = newBin
+		a.updateMu.Unlock()
+
+		if a.server != nil {
+			a.server.BroadcastUpdateAvailable(info)
+		}
+	}()
 }
 
 // shutdown limpa os recursos ao fechar a janela
@@ -351,6 +473,14 @@ func init() {
 }
 
 func main() {
+	// Guard do modo helper de atualização
+	if updater.HandleCLIUpdate(os.Args[1:]) {
+		return
+	}
+	if self, err := updater.SelfPath(); err == nil {
+		_ = updater.RecoverInterrupted(self)
+	}
+
 	app := NewApp()
 
 	err := wails.Run(&options.App{

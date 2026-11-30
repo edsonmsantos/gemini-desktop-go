@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -163,5 +166,107 @@ func TestBrowserWizard_Endpoints_TDD(t *testing.T) {
 	appliedAfterRemove, _, _ := fakeWriter.CheckPolicy(targets[0])
 	if appliedAfterRemove {
 		t.Errorf("esperado que política tenha sido removida do FakePolicyWriter")
+	}
+}
+
+func TestBrowserWizard_State_IncludesDaemon(t *testing.T) {
+	// Simula daemon node legado na porta da ponte
+	bridgeStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/query") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer bridgeStub.Close()
+
+	u, _ := url.Parse(bridgeStub.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	tmpDir := t.TempDir()
+	st, err := store.NewStore(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("falha ao criar store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServerV2(nil, tmpDir, nil, st)
+	srv.SetBrowserBridge(port, filepath.Join(tmpDir, "token.txt"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/browser/wizard/state", nil)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK, obteve %d", rr.Code)
+	}
+
+	var state BrowserWizardStateResponse
+	if err := json.NewDecoder(rr.Body).Decode(&state); err != nil {
+		t.Fatalf("erro ao decodificar JSON: %v", err)
+	}
+
+	if state.Daemon != "node" {
+		t.Fatalf("esperava Daemon='node' no estado do wizard, obteve %q", state.Daemon)
+	}
+	if state.ExtensionConnected {
+		t.Fatalf("esperava ExtensionConnected=false para daemon Node legado")
+	}
+}
+
+func TestBrowserExtension_Extract(t *testing.T) {
+	tmpDir := t.TempDir()
+	st, err := store.NewStore(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("falha ao criar store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServerV2(nil, tmpDir, nil, st)
+	extDir := filepath.Join(tmpDir, "ext-dest")
+	srv.SetBrowserExtensionDir(extDir)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/browser/extension/extract", nil)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK, obteve %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp ExtractExtensionResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("erro ao decodificar resposta: %v", err)
+	}
+	if !resp.OK {
+		t.Fatalf("esperava ok=true")
+	}
+	if resp.Path != extDir {
+		t.Fatalf("esperava path=%q, obteve %q", extDir, resp.Path)
+	}
+
+	// Arquivos essenciais da extensão embutida extraídos no destino
+	for _, name := range []string{"manifest.json", "background.js", "snapshot.js"} {
+		data, err := os.ReadFile(filepath.Join(extDir, name))
+		if err != nil {
+			t.Fatalf("arquivo %s não foi extraído: %v", name, err)
+		}
+		if len(data) == 0 {
+			t.Fatalf("arquivo %s extraído vazio", name)
+		}
+	}
+
+	// Idempotente: segunda chamada também deve funcionar
+	rr2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/browser/extension/extract", nil)
+	srv.Handler().ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("segunda extração deveria ser 200 OK, obteve %d", rr2.Code)
 	}
 }

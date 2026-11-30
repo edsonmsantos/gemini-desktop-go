@@ -147,6 +147,164 @@ func TestBrowser_Status_FallbackNoToken_NodeDaemon(t *testing.T) {
 	}
 }
 
+// 4 testes TDD para BrowserStatus conforme OS ord-gemini-20261129-203358:
+// a) legacy node daemon não reporta extensão: 404 /api/status, 200 /api/query -> Connected=true, ExtensionConnected=false, Daemon="node", Reason não vazia
+func TestBrowserStatus_LegacyNodeDaemonNaoReportaExtensao(t *testing.T) {
+	bridgeStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/query") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer bridgeStub.Close()
+
+	u, _ := url.Parse(bridgeStub.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	tmpDir := t.TempDir()
+	tokenFile := filepath.Join(tmpDir, "token.txt")
+	_ = os.WriteFile(tokenFile, []byte("qualquer-token"), 0600)
+
+	st, _ := store.NewStore(filepath.Join(tmpDir, "test.db"))
+	defer st.Close()
+
+	srv := NewServerV2(nil, tmpDir, nil, st)
+	srv.SetBrowserBridge(port, tokenFile)
+
+	status := srv.browserStatus(context.Background())
+
+	if !status.Connected {
+		t.Fatalf("esperava Connected=true, obteve false")
+	}
+	if status.ExtensionConnected {
+		t.Fatalf("esperava ExtensionConnected=false para daemon Node legado, obteve true")
+	}
+	if status.Daemon != "node" {
+		t.Fatalf("esperava Daemon='node', obteve %q", status.Daemon)
+	}
+	if strings.TrimSpace(status.Reason) == "" {
+		t.Fatalf("esperava Reason não vazia para daemon Node legado")
+	}
+}
+
+// b) serviço estranho na porta: /api/query responde 500 -> Connected=false, ExtensionConnected=false, Reason não vazia
+func TestBrowserStatus_ServicoEstranhoNaPorta(t *testing.T) {
+	bridgeStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bridgeStub.Close()
+
+	u, _ := url.Parse(bridgeStub.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	tmpDir := t.TempDir()
+	tokenFile := filepath.Join(tmpDir, "token.txt")
+	_ = os.WriteFile(tokenFile, []byte("qualquer-token"), 0600)
+
+	st, _ := store.NewStore(filepath.Join(tmpDir, "test.db"))
+	defer st.Close()
+
+	srv := NewServerV2(nil, tmpDir, nil, st)
+	srv.SetBrowserBridge(port, tokenFile)
+
+	status := srv.browserStatus(context.Background())
+
+	if status.Connected {
+		t.Fatalf("esperava Connected=false para serviço estranho na porta, obteve true")
+	}
+	if status.ExtensionConnected {
+		t.Fatalf("esperava ExtensionConnected=false, obteve true")
+	}
+	if strings.TrimSpace(status.Reason) == "" {
+		t.Fatalf("esperava Reason não vazia")
+	}
+}
+
+// c) daemon go truthful: /api/status responde 200 com {"extensionConnected":false,"mode":"primary"} -> ExtensionConnected=false, Daemon="go"
+func TestBrowserStatus_DaemonGoTruthful(t *testing.T) {
+	bridgeStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"extensionConnected":false,"mode":"primary"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer bridgeStub.Close()
+
+	u, _ := url.Parse(bridgeStub.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	tmpDir := t.TempDir()
+	tokenFile := filepath.Join(tmpDir, "token.txt")
+	_ = os.WriteFile(tokenFile, []byte("token"), 0600)
+
+	st, _ := store.NewStore(filepath.Join(tmpDir, "test.db"))
+	defer st.Close()
+
+	srv := NewServerV2(nil, tmpDir, nil, st)
+	srv.SetBrowserBridge(port, tokenFile)
+
+	status := srv.browserStatus(context.Background())
+
+	if !status.Connected {
+		t.Fatalf("esperava Connected=true, obteve false")
+	}
+	if status.Daemon != "go" {
+		t.Fatalf("esperava Daemon='go', obteve %q", status.Daemon)
+	}
+	if status.ExtensionConnected {
+		t.Fatalf("esperava ExtensionConnected=false reportado pelo daemon Go, obteve true")
+	}
+}
+
+// d) daemon go com extensão: /api/status 200 com {"extensionConnected":true} -> ExtensionConnected=true
+func TestBrowserStatus_DaemonGoComExtensao(t *testing.T) {
+	bridgeStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"extensionConnected":true,"mode":"auto"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer bridgeStub.Close()
+
+	u, _ := url.Parse(bridgeStub.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	tmpDir := t.TempDir()
+	tokenFile := filepath.Join(tmpDir, "token.txt")
+	_ = os.WriteFile(tokenFile, []byte("token"), 0600)
+
+	st, _ := store.NewStore(filepath.Join(tmpDir, "test.db"))
+	defer st.Close()
+
+	srv := NewServerV2(nil, tmpDir, nil, st)
+	srv.SetBrowserBridge(port, tokenFile)
+
+	status := srv.browserStatus(context.Background())
+
+	if !status.Connected {
+		t.Fatalf("esperava Connected=true, obteve false")
+	}
+	if !status.ExtensionConnected {
+		t.Fatalf("esperava ExtensionConnected=true, obteve false")
+	}
+	if status.Daemon != "go" {
+		t.Fatalf("esperava Daemon='go', obteve %q", status.Daemon)
+	}
+}
+
 func TestBrowser_Status_Offline(t *testing.T) {
 	tmpDir := t.TempDir()
 	st, _ := store.NewStore(filepath.Join(tmpDir, "test.db"))

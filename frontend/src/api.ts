@@ -1,4 +1,4 @@
-import { AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, Conversation, DiagnosticsInfo, FileContent, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, Workspace, WSEvent } from './types'
+import { AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, Conversation, DiagnosticsInfo, FileContent, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
 
 declare module 'react' {
   // Permite custom properties (--var) em objetos de estilo
@@ -23,11 +23,13 @@ declare global {
       main?: {
         App?: {
           GetServerURL?: () => Promise<string>
-          GetConfig?: () => Promise<{ port: number; baseUrl: string; agent: string; token?: string }>
+          GetConfig?: () => Promise<{ port: number; baseUrl: string; agent: string; token?: string; developerMode?: boolean; updateChannel?: string }>
+          SetDeveloperMode?: (enabled: boolean) => Promise<void>
           SelectDirectory?: () => Promise<string>
           SelectFiles?: () => Promise<string[]>
           SavePdfDialog?: (title: string, markdown: string) => Promise<string>
           OpenArtifact?: (path: string) => Promise<string>
+          InstallUpdate?: () => Promise<void>
         }
       }
     }
@@ -319,6 +321,20 @@ export async function openExternalURL(url: string): Promise<boolean> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url })
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+// openArtifactFolder abre a pasta do arquivo/diretório no gerenciador de arquivos do sistema
+export async function openArtifactFolder(path: string): Promise<boolean> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/artifacts/reveal`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path })
     })
     return res.ok
   } catch {
@@ -733,6 +749,20 @@ export async function fetchBrowserWizardState(): Promise<BrowserWizardState> {
   return res.json()
 }
 
+export interface ExtractExtensionResponse {
+  ok: boolean
+  path: string
+}
+
+export async function extractBrowserExtension(): Promise<ExtractExtensionResponse> {
+  const res = await authFetch(`${getBaseURL()}/api/browser/extension/extract`, { method: 'POST' })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Falha ao extrair a extensão embutida')
+  }
+  return res.json()
+}
+
 export async function installBrowserPolicy(browser: string, updateUrl?: string): Promise<InstallPolicyResponse> {
   const res = await authFetch(`${getBaseURL()}/api/browser/install-policy`, {
     method: 'POST',
@@ -758,6 +788,47 @@ export async function removeBrowserPolicy(browser: string): Promise<RemovePolicy
   }
   return res.json()
 }
+
+export async function installUpdate(): Promise<void> {
+  if (window.go?.main?.App?.InstallUpdate) {
+    return window.go.main.App.InstallUpdate()
+  }
+  throw new Error('InstallUpdate não está disponível no runtime atual (apenas em modo desktop Wails)')
+}
+
+export async function getRuntimeConfig(): Promise<RuntimeConfig> {
+  const res = await authFetch(`${getBaseURL()}/api/config`)
+  if (!res.ok) throw new Error(`Falha ao obter configuração (${res.status})`)
+  return res.json()
+}
+
+export async function updateRuntimeConfig(updates: { developerMode?: boolean; updateChannel?: string; autoUpdateCheck?: boolean }): Promise<RuntimeConfig> {
+  const res = await authFetch(`${getBaseURL()}/api/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+  if (!res.ok) throw new Error(`Falha ao atualizar configuração (${res.status})`)
+  return res.json()
+}
+
+export async function getWorkspaceInstructionFile(cwd?: string): Promise<WorkspaceInstructionFile> {
+  const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+  const res = await authFetch(`${getBaseURL()}/api/workspace/instruction-file${query}`)
+  if (!res.ok) throw new Error(`Falha ao carregar arquivo de instruções (${res.status})`)
+  return res.json()
+}
+
+export async function saveWorkspaceInstructionFile(cwd: string, filename: string, content: string): Promise<{ ok: boolean; path: string }> {
+  const res = await authFetch(`${getBaseURL()}/api/workspace/instruction-file`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cwd, filename, content }),
+  })
+  if (!res.ok) throw new Error(`Falha ao salvar arquivo de instruções (${res.status})`)
+  return res.json()
+}
+
 
 
 
