@@ -3,8 +3,12 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../src/Db.php';
+require_once __DIR__ . '/../src/LicenseException.php';
+require_once __DIR__ . '/../src/License.php';
 
 use GeminiUpdates\Db;
+use GeminiUpdates\License;
+use GeminiUpdates\LicenseException;
 
 // Headers padrão para JSON
 header('X-Content-Type-Options: nosniff');
@@ -30,6 +34,12 @@ $db = new Db($dbPath);
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 
+// Painel administrativo (HTML) — tratado antes do roteador JSON.
+if ($uri === '/admin' || str_starts_with((string)$uri, '/admin/')) {
+    require __DIR__ . '/../src/Admin.php';
+    exit;
+}
+
 // Helper para resposta JSON
 function jsonResponse(array $data, int $status = 200): void
 {
@@ -49,6 +59,55 @@ function requireAuth(string $expectedToken): void
     if (empty($authHeader) || !hash_equals($expectedToken, $authHeader)) {
         jsonResponse(['error' => 'Acesso não autorizado'], 401);
     }
+}
+
+// Rate limit por IP baseado em arquivo (janela deslizante simples).
+// Usado nas rotas públicas para evitar abuso. Retorna true se a requisição é permitida.
+function rateLimitAllowed(string $dataDir, string $bucket, int $max, int $windowSeconds): bool
+{
+    $ip = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+    $key = hash('sha256', $bucket . '|' . $ip);
+    $file = $dataDir . '/ratelimit-' . $bucket . '.json';
+
+    $now = time();
+    $entries = [];
+    if (is_file($file)) {
+        $decoded = json_decode((string)@file_get_contents($file), true);
+        if (is_array($decoded)) {
+            $entries = $decoded;
+        }
+    }
+
+    $hits = array_values(array_filter(
+        $entries[$key] ?? [],
+        static fn ($ts) => is_int($ts) && $ts > $now - $windowSeconds
+    ));
+
+    if (count($hits) >= $max) {
+        $entries[$key] = $hits;
+        @file_put_contents($file, json_encode($entries), LOCK_EX);
+        return false;
+    }
+
+    $hits[] = $now;
+    $entries[$key] = $hits;
+
+    // Poda chaves antigas para o arquivo não crescer indefinidamente.
+    foreach ($entries as $k => $list) {
+        if (!is_array($list)) {
+            unset($entries[$k]);
+            continue;
+        }
+        $fresh = array_values(array_filter($list, static fn ($ts) => is_int($ts) && $ts > $now - $windowSeconds));
+        if (empty($fresh)) {
+            unset($entries[$k]);
+        } else {
+            $entries[$k] = $fresh;
+        }
+    }
+
+    @file_put_contents($file, json_encode($entries), LOCK_EX);
+    return true;
 }
 
 // 1. GET /api/latest?app=&os=&arch=&current=
@@ -215,6 +274,57 @@ if ($method === 'POST' && $uri === '/api/deactivate') {
     } else {
         jsonResponse(['error' => 'Informe id ou combinação app, os, arch, version'], 400);
     }
+}
+
+// 5. POST /api/license/verify {email}
+if ($method === 'POST' && $uri === '/api/license/verify') {
+    // Rate limit simples por IP para proteger a consulta pública de licenças.
+    if (!rateLimitAllowed($dataDir, 'license-verify', 30, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+
+    $raw = file_get_contents('php://input');
+    $payload = json_decode((string)$raw, true);
+    $rawEmail = is_array($payload) ? trim((string)($payload['email'] ?? '')) : '';
+    if ($rawEmail === '') {
+        jsonResponse(['error' => 'Campo email é obrigatório'], 400);
+    }
+
+    try {
+        $email = License::normalizeEmail($rawEmail);
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+
+    $license = $db->findLicense($email);
+    if (!$license) {
+        jsonResponse(['licensed' => false, 'reason' => 'not_licensed', 'email' => $email]);
+    }
+
+    $evaluation = License::evaluate($license);
+    if (!$evaluation['licensed']) {
+        jsonResponse([
+            'licensed' => false,
+            'reason' => $evaluation['reason'],
+            'email' => $email,
+        ]);
+    }
+
+    $licenseService = new License($config);
+    try {
+        $receipt = $licenseService->issueReceipt($license);
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+
+    $db->touchLicense(
+        (int)$license['id'],
+        null,
+        substr(trim((string)($_SERVER['HTTP_X_GMD_VERSION'] ?? '')), 0, 40),
+        substr(trim((string)($_SERVER['HTTP_X_GMD_OS'] ?? '')), 0, 20)
+    );
+
+    jsonResponse($receipt);
 }
 
 // Rota não encontrada

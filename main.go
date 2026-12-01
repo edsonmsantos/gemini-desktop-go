@@ -16,6 +16,7 @@ import (
 	"geminidesktop-go/internal/acp"
 	"geminidesktop-go/internal/bridge"
 	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/license"
 	"geminidesktop-go/internal/logger"
 	"geminidesktop-go/internal/mcpserver"
 	"geminidesktop-go/internal/server"
@@ -137,6 +138,12 @@ func main() {
 	srv.SetDeveloperMode(cfg.IsDeveloperMode())
 	srv.SetUpdateChannel(cfg.GetUpdateChannel())
 	srv.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
+
+	var licenseVerifier *license.Verifier
+	if cfg.LicenseRequired() {
+		licenseVerifier = license.New(license.Options{BaseURL: cfg.GetLicenseBaseURL()})
+		srv.SetLicenseVerifier(licenseVerifier)
+	}
 	srv.EnsureBrowserBridgeMCP()
 
 	stopBridge, err := bridge.StartInProcess(cfg)
@@ -162,6 +169,18 @@ func main() {
 			log.Fatalf("[erro] Falha no servidor HTTP: %v", err)
 		}
 	}()
+
+	if licenseVerifier != nil {
+		go func() {
+			time.Sleep(2 * time.Second)
+			verifyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			state := licenseVerifier.Verify(verifyCtx)
+			if state.Blocked() {
+				log.Printf("[license] acesso bloqueado: %s (%s)", state.Reason, state.Email)
+			}
+		}()
+	}
 
 	if cfg.AutoUpdateEnabled() {
 		go func() {

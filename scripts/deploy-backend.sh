@@ -38,6 +38,7 @@ Opções:
   -d, --dest <diretorio>    Diretório de destino na VPS (padrão: /var/www/gemini-updates)
   -p, --port <porta-ssh>    Porta SSH alternativa (se não estiver em ~/.ssh/config)
   --domain <dominio>        Domínio FQDN para configuração Nginx (ex: updates.seudominio.com)
+  --admin-password <senha>  Senha do painel /admin (só usada se config.php ainda não existir)
   --help                    Exibe esta mensagem de ajuda
 
 Exemplo:
@@ -49,6 +50,7 @@ SSH_HOST=""
 DEST_DIR="/var/www/gemini-updates"
 SSH_PORT=""
 DOMAIN=""
+ADMIN_PASSWORD=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -64,6 +66,9 @@ while [[ $# -gt 0 ]]; do
         --domain)
             [[ $# -lt 2 ]] && { error "--domain exige um argumento"; exit 1; }
             DOMAIN="$2"; shift 2 ;;
+        --admin-password)
+            [[ $# -lt 2 ]] && { error "--admin-password exige um argumento"; exit 1; }
+            ADMIN_PASSWORD="$2"; shift 2 ;;
         --help) show_help; exit 0 ;;
         *) warn "Opção desconhecida: $1"; show_help; exit 1 ;;
     esac
@@ -118,6 +123,7 @@ set -euo pipefail
 
 DEST_DIR="$1"
 DOMAIN="${2:-}"
+ADMIN_PASSWORD="${3:-}"
 
 mkdir -p "$DEST_DIR/data"
 
@@ -125,6 +131,17 @@ mkdir -p "$DEST_DIR/data"
 CONFIG_FILE="$DEST_DIR/config.php"
 if [[ ! -f "$CONFIG_FILE" ]]; then
     SECRET_TOKEN="$(openssl rand -hex 32)"
+
+    # Par Ed25519 para assinar recibos de licença. A chave privada (2ª metade
+    # do keypair) fica no config; a pública é impressa para embutir no app.
+    LICENSE_KEYPAIR="$(php -r 'echo base64_encode(sodium_crypto_sign_keypair());')"
+    LICENSE_SECRET="$(php -r 'echo base64_encode(sodium_crypto_sign_secretkey(base64_decode($argv[1])));' "$LICENSE_KEYPAIR")"
+    LICENSE_PUBLIC="$(php -r 'echo base64_encode(sodium_crypto_sign_publickey(base64_decode($argv[1])));' "$LICENSE_KEYPAIR")"
+
+    # Senha do painel admin: usa a informada ou gera uma aleatória exibida uma vez.
+    ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(openssl rand -base64 18)}"
+    ADMIN_HASH="$(php -r 'echo password_hash($argv[1], PASSWORD_DEFAULT);' "$ADMIN_PASSWORD")"
+
     cat << PHP_EOF > "$CONFIG_FILE"
 <?php
 // Configuração gerada automaticamente pelo deploy
@@ -132,13 +149,28 @@ return [
     'token' => '${SECRET_TOKEN}',
     'data_dir' => __DIR__ . '/data',
     'db_path' => __DIR__ . '/data/updates.db',
+    'license_signing_key' => '${LICENSE_SECRET}',
+    'offline_grace_hours' => 72,
+    'admin_password_hash' => '${ADMIN_HASH}',
 ];
 PHP_EOF
     chmod 600 "$CONFIG_FILE"
     echo "STATUS:CONFIG_CREATED"
+    echo "STATUS:LICENSE_PUBKEY:${LICENSE_PUBLIC}"
+    echo "STATUS:ADMIN_PASSWORD:${ADMIN_PASSWORD}"
 else
     chmod 600 "$CONFIG_FILE"
     echo "STATUS:CONFIG_PRESERVED"
+    # Recupera a chave pública para o operador embutir no binário.
+    LICENSE_PUBLIC_EXISTING="$(php -r '
+$cfg = require $argv[1];
+$secret = trim((string)($cfg["license_signing_key"] ?? ""));
+if ($secret === "") { exit(0); }
+echo base64_encode(sodium_crypto_sign_publickey_from_secretkey(base64_decode($secret)));
+' "$CONFIG_FILE" 2>/dev/null || true)"
+    if [[ -n "$LICENSE_PUBLIC_EXISTING" ]]; then
+        echo "STATUS:LICENSE_PUBKEY:${LICENSE_PUBLIC_EXISTING}"
+    fi
 fi
 
 # Ajusta permissões para o servidor web / CloudPanel
@@ -183,6 +215,12 @@ server {
     index index.php;
 
     client_max_body_size 250M;
+
+    # Bloqueia acesso direto a banco, códigos internos e configuração.
+    location ~ ^/(data|src|config) {
+        deny all;
+        return 404;
+    }
 
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
@@ -249,7 +287,7 @@ fi
 mv "\$NEW" "\$DEST"
 
 # 4. Executa rotina de setup final
-bash "\$DEST/_setup.sh" "\$DEST" "$DOMAIN"
+bash "\$DEST/_setup.sh" "\$DEST" "$DOMAIN" "$ADMIN_PASSWORD"
 rm -f "\$DEST/_setup.sh"
 
 # 5. Remove backup antigo apenas após sucesso do setup

@@ -66,6 +66,44 @@ class Db
                 ON releases(app, os, arch, version);
             ');
         }
+
+        $this->initLicenseSchema();
+    }
+
+    private function initLicenseSchema(): void
+    {
+        $this->pdo->exec('
+            CREATE TABLE IF NOT EXISTS licenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                google_sub TEXT,
+                name TEXT DEFAULT "",
+                note TEXT DEFAULT "",
+                status TEXT NOT NULL DEFAULT "active",
+                plan TEXT DEFAULT "default",
+                expires_at DATETIME,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_seen_at DATETIME,
+                last_seen_version TEXT DEFAULT "",
+                last_seen_os TEXT DEFAULT ""
+            );
+            CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
+            CREATE INDEX IF NOT EXISTS idx_licenses_sub ON licenses(google_sub);
+        ');
+
+        // E-mails são normalizados (lowercase) pela aplicação; índice único garante
+        // que uma conta não seja cadastrada duas vezes.
+        try {
+            $this->pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_email ON licenses(email);');
+        } catch (PDOException $e) {
+            $this->pdo->exec('
+                DELETE FROM licenses WHERE id NOT IN (
+                    SELECT MAX(id) FROM licenses GROUP BY email
+                );
+            ');
+            $this->pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_email ON licenses(email);');
+        }
     }
 
     public function getLatestActive(string $app, string $os, string $arch, string $channel = 'stable'): ?array
@@ -185,5 +223,159 @@ class Db
             ':version' => $version,
         ]);
         return $stmt->rowCount();
+    }
+
+    // ---------------------------------------------------------------- licenças
+
+    private const LICENSE_COLUMNS = 'id, email, google_sub, name, note, status, plan, expires_at, created_at, updated_at, last_seen_at, last_seen_version, last_seen_os';
+
+    /**
+     * Localiza a licença de uma conta autenticada pelo Google.
+     * Prioriza o `sub` (imutável); usa o e-mail apenas como fallback, permitindo
+     * que o admin cadastre apenas o e-mail e o `sub` seja gravado no 1º acesso.
+     */
+    public function findLicense(string $email, ?string $sub = null): ?array
+    {
+        $email = self::normalizeEmail($email);
+        $sub = $sub !== null && trim($sub) !== '' ? trim($sub) : null;
+
+        if ($sub !== null) {
+            $stmt = $this->pdo->prepare('SELECT ' . self::LICENSE_COLUMNS . ' FROM licenses WHERE google_sub = :sub LIMIT 1');
+            $stmt->execute([':sub' => $sub]);
+            $row = $stmt->fetch();
+            if ($row) {
+                return $row;
+            }
+        }
+
+        if ($email === '') {
+            return null;
+        }
+
+        $stmt = $this->pdo->prepare('SELECT ' . self::LICENSE_COLUMNS . ' FROM licenses WHERE email = :email LIMIT 1');
+        $stmt->execute([':email' => $email]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /** Grava o `sub` na primeira verificação e atualiza telemetria de acesso. */
+    public function touchLicense(int $id, ?string $sub, string $version = '', string $os = ''): void
+    {
+        $stmt = $this->pdo->prepare('
+            UPDATE licenses
+            SET google_sub = COALESCE(NULLIF(:sub, \'\'), google_sub),
+                last_seen_at = CURRENT_TIMESTAMP,
+                last_seen_version = :version,
+                last_seen_os = :os
+            WHERE id = :id
+        ');
+        $stmt->execute([
+            ':sub' => $sub ?? '',
+            ':version' => $version,
+            ':os' => $os,
+            ':id' => $id,
+        ]);
+    }
+
+    public function listLicenses(string $query = ''): array
+    {
+        if ($query !== '') {
+            $stmt = $this->pdo->prepare('
+                SELECT ' . self::LICENSE_COLUMNS . ' FROM licenses
+                WHERE email LIKE :q OR name LIKE :q OR google_sub LIKE :q
+                ORDER BY email ASC
+            ');
+            $stmt->execute([':q' => '%' . $query . '%']);
+            return $stmt->fetchAll();
+        }
+
+        return $this->pdo
+            ->query('SELECT ' . self::LICENSE_COLUMNS . ' FROM licenses ORDER BY email ASC')
+            ->fetchAll();
+    }
+
+    public function getLicense(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT ' . self::LICENSE_COLUMNS . ' FROM licenses WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    public function createLicense(
+        string $email,
+        string $name = '',
+        string $note = '',
+        string $status = 'active',
+        string $plan = 'default',
+        ?string $expiresAt = null
+    ): int {
+        $stmt = $this->pdo->prepare('
+            INSERT INTO licenses (email, name, note, status, plan, expires_at)
+            VALUES (:email, :name, :note, :status, :plan, :expires_at)
+        ');
+        $stmt->execute([
+            ':email' => self::normalizeEmail($email),
+            ':name' => $name,
+            ':note' => $note,
+            ':status' => self::normalizeStatus($status),
+            ':plan' => $plan,
+            ':expires_at' => $expiresAt,
+        ]);
+        return (int)$this->pdo->lastInsertId();
+    }
+
+    public function updateLicense(
+        int $id,
+        string $email,
+        string $name,
+        string $note,
+        string $status,
+        string $plan,
+        ?string $expiresAt
+    ): bool {
+        $stmt = $this->pdo->prepare('
+            UPDATE licenses
+            SET email = :email,
+                name = :name,
+                note = :note,
+                status = :status,
+                plan = :plan,
+                expires_at = :expires_at,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id
+        ');
+        $stmt->execute([
+            ':email' => self::normalizeEmail($email),
+            ':name' => $name,
+            ':note' => $note,
+            ':status' => self::normalizeStatus($status),
+            ':plan' => $plan,
+            ':expires_at' => $expiresAt,
+            ':id' => $id,
+        ]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function deleteLicense(int $id): bool
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM licenses WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function countLicenses(): int
+    {
+        return (int)$this->pdo->query('SELECT COUNT(*) FROM licenses')->fetchColumn();
+    }
+
+    public static function normalizeEmail(string $email): string
+    {
+        return strtolower(trim($email));
+    }
+
+    private static function normalizeStatus(string $status): string
+    {
+        return $status === 'suspended' ? 'suspended' : 'active';
     }
 }

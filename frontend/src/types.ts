@@ -147,7 +147,7 @@ export interface AgentInfo {
 }
 
 export interface WSEvent {
-  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested' | 'update_available' | 'update_status'
+  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested' | 'update_available' | 'update_status' | 'license_status'
   sessionId?: string
   conversationId?: string
   messageChunk?: { text: string }
@@ -160,6 +160,7 @@ export interface WSEvent {
   browserApproval?: { id: string; tool: string; summary: string; targetUrl: string }
   update?: UpdateInfo
   status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  license?: LicenseStatus
 }
 
 export interface UpdateInfo {
@@ -188,6 +189,27 @@ export interface AgentAuthStatus {
 
 export interface AgentAuthResponse extends AgentAuthStatus {
   pending: boolean
+  error?: string
+}
+
+export type LicenseReason =
+  | 'not_licensed'
+  | 'suspended'
+  | 'expired'
+  | 'no_identity'
+  | 'offline'
+  | 'not_configured'
+
+export interface LicenseStatus {
+  determined: boolean
+  licensed: boolean
+  reason?: LicenseReason
+  email?: string
+  plan?: string
+  expiresAt?: string
+  validUntil?: string
+  source?: string
+  checkedAt?: string
   error?: string
 }
 

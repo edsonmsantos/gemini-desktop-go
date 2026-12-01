@@ -1,4 +1,4 @@
-import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, Conversation, DiagnosticsInfo, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
+import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, Conversation, DiagnosticsInfo, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, LicenseStatus, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
 
 declare module 'react' {
   // Permite custom properties (--var) em objetos de estilo
@@ -244,6 +244,13 @@ export class AgentNotAuthenticatedError extends Error {
   }
 }
 
+export class LicenseRequiredError extends Error {
+  constructor(message = 'Sua conta Google não tem uma licença ativa para usar o Gemini Desktop.') {
+    super(message)
+    this.name = 'LicenseRequiredError'
+  }
+}
+
 async function throwFriendly(res: Response, fallback: string): Promise<never> {
   const text = await res.text()
   let message = text
@@ -252,9 +259,13 @@ async function throwFriendly(res: Response, fallback: string): Promise<never> {
     if (res.status === 412 && data?.code === 'agent_not_authenticated') {
       throw new AgentNotAuthenticatedError(data?.error || undefined)
     }
+    if (res.status === 412 && data?.code === 'license_not_licensed') {
+      throw new LicenseRequiredError(data?.error || undefined)
+    }
     message = data?.error || data?.message || fallback
   } catch (err) {
     if (err instanceof AgentNotAuthenticatedError) throw err
+    if (err instanceof LicenseRequiredError) throw err
   }
   throw new Error(message || fallback)
 }
@@ -682,6 +693,31 @@ export async function fetchAgentAuth(): Promise<AgentAuthResponse> {
     throw new Error('Falha ao verificar a autenticação do agente')
   }
   return (await res.json()) as AgentAuthResponse
+}
+
+export async function fetchLicense(): Promise<LicenseStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/license`)
+  if (!res.ok) {
+    throw new Error('Falha ao verificar a licença')
+  }
+  return (await res.json()) as LicenseStatus
+}
+
+/**
+ * Força a revalidação online da licença (ignora o cache local). Usado pelo
+ * botão "Verificar novamente" da tela de bloqueio.
+ */
+export async function refreshLicense(): Promise<LicenseStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/license/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || 'Falha ao revalidar a licença')
+  }
+  return data as LicenseStatus
 }
 
 /**

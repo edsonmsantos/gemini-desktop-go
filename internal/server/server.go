@@ -27,6 +27,7 @@ import (
 	"geminidesktop-go/internal/acp"
 	"geminidesktop-go/internal/agentauth"
 	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/license"
 	"geminidesktop-go/internal/mcp"
 	"geminidesktop-go/internal/skills"
 	"geminidesktop-go/internal/store"
@@ -129,6 +130,10 @@ type Server struct {
 	agentAuthBusy bool
 	agentAuthErr  string
 	agentAuthFn   func() agentauth.Status // injetável em testes; nil = detecção real
+
+	licenseMu       sync.RWMutex
+	licenseVerifier *license.Verifier
+	licenseFn       func() license.State // injetável em testes
 
 	updaterMu     sync.RWMutex
 	updaterStatus string // "idle", "checking", "downloading", "ready", "error"
@@ -519,6 +524,8 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/agent/auth", s.handleAgentAuth)
 	s.mux.HandleFunc("POST /api/agent/login", s.handleAgentLogin)
 	s.mux.HandleFunc("POST /api/agent/install", s.handleAgentInstall)
+	s.mux.HandleFunc("GET /api/license", s.handleLicense)
+	s.mux.HandleFunc("POST /api/license/refresh", s.handleLicenseRefresh)
 	s.mux.HandleFunc("GET /api/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/models", s.handleModels)
 	s.mux.HandleFunc("GET /api/workspaces", s.handleWorkspaces)
@@ -1276,6 +1283,9 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 	if !s.requireAgentAuthenticated(w) {
 		return
 	}
+	if !s.requireLicensed(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -1777,6 +1787,9 @@ func (s *Server) handleConversationRegenerate(w http.ResponseWriter, r *http.Req
 	if !s.requireAgentAuthenticated(w) {
 		return
 	}
+	if !s.requireLicensed(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -1994,6 +2007,9 @@ type promptReq struct {
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgentAuthenticated(w) {
+		return
+	}
+	if !s.requireLicensed(w) {
 		return
 	}
 	if !s.clientOrError(w) {

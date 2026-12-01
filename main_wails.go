@@ -23,6 +23,7 @@ import (
 	"geminidesktop-go/internal/acp"
 	"geminidesktop-go/internal/bridge"
 	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/license"
 	"geminidesktop-go/internal/logger"
 	"geminidesktop-go/internal/mcpserver"
 	"geminidesktop-go/internal/server"
@@ -65,6 +66,7 @@ type App struct {
 	httpServer           *http.Server
 	port                 int
 	sessionToken         string
+	licenseVerifier      *license.Verifier
 	cfg                  *config.Config
 	bridgeStop           func()
 	trayStop             func()
@@ -399,6 +401,12 @@ func (a *App) startup(ctx context.Context) {
 	a.server.SetUpdateChannel(cfg.GetUpdateChannel())
 	a.server.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
 
+	// Verificação de licença da conta Google.
+	if cfg.LicenseRequired() {
+		a.licenseVerifier = license.New(license.Options{BaseURL: cfg.GetLicenseBaseURL()})
+		a.server.SetLicenseVerifier(a.licenseVerifier)
+	}
+
 	// Garante que o agy conheça o browser-bridge como MCP stdio (idempotente).
 	go a.server.EnsureBrowserBridgeMCP()
 
@@ -523,6 +531,24 @@ func (a *App) startup(ctx context.Context) {
 		case <-time.After(2 * time.Second):
 		}
 		_, _ = a.CheckForUpdate(true)
+	}()
+
+	// Valida a licença logo após o início, para que o frontend já encontre o
+	// estado correto no primeiro carregamento.
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(1 * time.Second):
+		}
+		if a.licenseVerifier != nil {
+			verifyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			a.licenseVerifier.Verify(verifyCtx)
+			cancel()
+			if a.server != nil {
+				a.server.BroadcastLicenseStatus(a.licenseVerifier.Last())
+			}
+		}
 	}()
 }
 

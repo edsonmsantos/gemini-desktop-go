@@ -35,6 +35,89 @@ Construído com zero dependências externas (PHP puro + PDO SQLite WAL).
 
 ---
 
+## 🔐 Licenças e painel administrativo
+
+O aplicativo verifica ao abrir se a conta Google logada no agente (`agy`) tem
+licença. A identidade usada é o **e-mail da conta logada** — exatamente o mesmo
+exibido no rodapé da barra lateral do app. O cliente envia esse e-mail e o
+backend consulta a tabela `licenses`.
+
+### Rotas de licença
+
+| Método | Rota | Auth | Descrição |
+|---|---|---|---|
+| `POST` | `/api/license/verify` | pública (rate limit 30/min por IP) | Consulta o `email` e devolve o recibo assinado |
+| `GET`  | `/api/license` | `X-Gemini-Token` (token da sessão local, no app) | Estado atual no cliente |
+| `POST` | `/api/license/refresh` | idem | Força revalidação online |
+
+Resposta de sucesso (`/api/license/verify`):
+
+```json
+{
+  "licensed": true,
+  "payload": "<base64url do recibo>",
+  "signature": "<base64 Ed25519>"
+}
+```
+
+O recibo (`payload` decodificado) contém `email`, `plan`, `expiresAt` e
+`validUntil`. O cliente valida a assinatura com a chave pública embutida no
+binário e guarda o recibo em `~/.geminidesktop/license.json`, permitindo
+funcionar offline por `offline_grace_hours` (padrão 72h).
+
+Respostas sem acesso:
+
+```json
+{"licensed": false, "reason": "not_licensed | suspended | expired", "email": "..."}
+```
+
+E-mails ausentes ou malformados retornam `400`.
+
+### Painel `/admin`
+
+Painel HTML simples (sem JS) protegido por senha:
+
+- `GET /admin` — login
+- `GET /admin/licenses` — listagem, busca por e-mail/nome/sub
+- `GET /admin/licenses/new` — formulário de criação
+- `POST /admin/licenses` — cria
+- `GET /admin/licenses/{id}/edit` — edição
+- `POST /admin/licenses/{id}` — salva
+- `POST /admin/licenses/{id}/delete` — exclui
+
+Segurança: sessão `HttpOnly`/`SameSite=Strict`/`Secure` (sob HTTPS), token CSRF
+em todo POST, rate limit de 5 tentativas de login a cada 5 minutos por IP e
+`hash_equals` na validação do CSRF.
+
+### Configuração (`config.php`)
+
+```php
+'license_signing_key' => '<base64 Ed25519 privada>', // gerada no deploy
+'offline_grace_hours' => 72,                         // 0 = sempre online
+'admin_password_hash' => '<password_hash>',          // senha do /admin
+```
+
+O `scripts/deploy-backend.sh` gera automaticamente o par Ed25519 e a senha do
+painel quando o `config.php` ainda não existe, e imprime:
+
+```
+STATUS:LICENSE_PUBKEY:<chave pública base64>
+STATUS:ADMIN_PASSWORD:<senha gerada>
+```
+
+Cole a chave pública em `internal/license/pubkey.txt` antes de compilar o app.
+Se o `config.php` já existir, somente a chave pública é recuperada; a senha não
+é alterada (use `--admin-password` com um `config.php` novo ou edite o hash).
+
+### Cadastro de licenças
+
+1. Acesse `https://<dominio>/admin` e entre com a senha.
+2. Clique em **Nova licença** e informe o e-mail Google do usuário.
+3. Opcional: nome, plano, validade e nota interna.
+4. Para revogar, edite e mude o status para **Suspensa** ou exclua a licença.
+
+---
+
 ## 📦 Deploy na VPS (Ubuntu / Debian + Nginx + PHP-FPM)
 
 ### 1. Pré-requisitos na VPS

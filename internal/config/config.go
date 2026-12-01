@@ -36,6 +36,8 @@ type Config struct {
 	UpdateBaseURL              string      `json:"updateBaseURL,omitempty"`
 	AutoUpdateCheck            *bool       `json:"autoUpdateCheck,omitempty"` // nil = habilitado (default true)
 	UpdateChannel              string      `json:"updateChannel,omitempty"`   // "stable" (default) ou "dev"
+	LicenseBaseURL             string      `json:"licenseBaseURL,omitempty"`  // vazio usa updateBaseURL
+	LicenseRequiredFlag        *bool       `json:"licenseRequired,omitempty"` // nil = true
 	DeveloperMode              *bool       `json:"developerMode,omitempty"`   // nil ou false = desligado (default), true = ligado
 	ScreenshotsBaseDir         string      `json:"screenshotsBaseDir,omitempty"`
 	UserSkillsDir              string      `json:"userSkillsDir,omitempty"`
@@ -145,6 +147,28 @@ func (c *Config) GetUpdateBaseURL() string {
 		return c.BrowserBridgeUpdateBaseURL
 	}
 	return ""
+}
+
+// GetLicenseBaseURL retorna a URL base usada para validar licenças.
+// Precedência: env GEMINI_DESKTOP_LICENSE_URL > LicenseBaseURL >
+// GEMINI_DESKTOP_UPDATE_URL > updateBaseURL.
+func (c *Config) GetLicenseBaseURL() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_DESKTOP_LICENSE_URL")); env != "" {
+		return env
+	}
+	if c != nil && strings.TrimSpace(c.LicenseBaseURL) != "" {
+		return strings.TrimSpace(c.LicenseBaseURL)
+	}
+	if env := strings.TrimSpace(os.Getenv("GEMINI_DESKTOP_UPDATE_URL")); env != "" {
+		return env
+	}
+	return c.GetUpdateBaseURL()
+}
+
+// LicenseRequired indica se a verificação de licença deve bloquear o uso
+// quando a conta não estiver autorizada (padrão true).
+func (c *Config) LicenseRequired() bool {
+	return c == nil || c.LicenseRequiredFlag == nil || *c.LicenseRequiredFlag
 }
 
 // TurnTimeout retorna o timeout configurado para um turno.

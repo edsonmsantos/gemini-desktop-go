@@ -9,9 +9,12 @@ import { BrowserApprovalModal } from './components/BrowserApprovalModal'
 import { CommandCenterModal } from './components/CommandCenterModal'
 import { OnboardingModal } from './components/OnboardingModal'
 import { UpdateBanner } from './components/UpdateBanner'
+import { LicenseGate } from './components/LicenseGate'
 import {
   fetchAgentInfo,
   fetchAgentAuth,
+  fetchLicense,
+  refreshLicense,
   loginAgent,
   AgentNotAuthenticatedError,
   waitForSessionToken,
@@ -47,6 +50,7 @@ import {
   ModesInfo,
   PermissionRequest,
   Plan,
+  LicenseStatus,
   ToolCall,
   UpdateInfo,
   Workspace,
@@ -64,6 +68,9 @@ export const App: React.FC = () => {
   const [agentAuth, setAgentAuth] = useState<AgentAuthStatus | null>(null)
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false)
   const [agentAuthError, setAgentAuthError] = useState<string | null>(null)
+  const [license, setLicense] = useState<LicenseStatus | null>(null)
+  const [licenseRefreshing, setLicenseRefreshing] = useState<boolean>(false)
+  const [licenseError, setLicenseError] = useState<string | null>(null)
   const [models, setModels] = useState<Model[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string>('')
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
@@ -230,6 +237,27 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   // O agente está deslogado quando a verificação foi concluída e não há credencial.
   const agentLocked = Boolean(agentAuth?.determined && !agentAuth.authenticated)
 
+  // A licença bloqueia apenas quando a verificação foi concluída e não autoriza.
+  const licenseLocked = Boolean(license?.determined && !license.licensed)
+
+  const handleRefreshLicense = useCallback(async () => {
+    setLicenseRefreshing(true)
+    setLicenseError(null)
+    try {
+      const status = await refreshLicense()
+      setLicense(status)
+      if (status.determined && !status.licensed) {
+        setLicenseError(status.error || null)
+      }
+    } catch (err: unknown) {
+      setLicenseError(err instanceof Error ? err.message : 'Falha ao revalidar a licença')
+    } finally {
+      setLicenseRefreshing(false)
+      // Recarrega o estado autoritativo logo após a tentativa.
+      void fetchLicense().then(setLicense).catch(() => {})
+    }
+  }, [])
+
   // Inicia o fluxo OAuth e acompanha o resultado até autenticar ou falhar.
   const handleAgentLogin = useCallback(async () => {
     if (isLoggingIn) return
@@ -371,6 +399,11 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
           setAvailableUpdate(event.update)
         }
       }
+      return
+    }
+
+    if (event.type === 'license_status' && event.license) {
+      setLicense(event.license)
       return
     }
 
@@ -891,6 +924,20 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   const activeConversation = conversations.find((c) => c.id === activeConversationId)
   const currentCwd = activeConversation?.cwd || selectedCwd || ''
 
+  // Sem licença válida, o app só mostra a tela de bloqueio.
+  if (licenseLocked) {
+    return (
+      <LicenseGate
+        license={license}
+        onRefresh={handleRefreshLicense}
+        refreshing={licenseRefreshing}
+        onLogin={handleAgentLogin}
+        loginPending={isLoggingIn}
+        error={licenseError}
+      />
+    )
+  }
+
   return (
     <div
       style={{
@@ -943,7 +990,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
             onAddFiles={handleAddFiles}
             onRemoveFile={handleRemoveFile}
             cwd={currentCwd}
-            locked={agentLocked}
+            locked={agentLocked || licenseLocked}
             onLogin={handleAgentLogin}
             loginPending={isLoggingIn}
             authError={agentAuthError}
@@ -976,7 +1023,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
             onEditMessage={handleEditMessage}
             conversationTitle={activeConversation?.title || ''}
             conversationId={activeConversationId || undefined}
-            locked={agentLocked}
+            locked={agentLocked || licenseLocked}
             onLogin={handleAgentLogin}
             loginPending={isLoggingIn}
             authError={agentAuthError}
