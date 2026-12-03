@@ -517,6 +517,28 @@ func TestMarkdownToTelegramHTML_AndFallback(t *testing.T) {
 	mu.Unlock()
 }
 
+func TestNormalizeEscapedNewlines_PreservesCodeAndWindowsPaths(t *testing.T) {
+	// 1. Caso MCP/JSON double-escaped sem quebras reais -> converte fora de crases
+	raw := `✅ **Teste**\n\n• Item 1 com ` + "`\\n`" + ` inline\n• Item 2`
+	got := NormalizeEscapedNewlines(raw)
+	want := "✅ **Teste**\n\n• Item 1 com `\\n` inline\n• Item 2"
+	if got != want {
+		t.Fatalf("esperava %q, obteve %q", want, got)
+	}
+
+	// 2. Bloco de código com \n literal e texto já multilinhas -> preserva tudo
+	multiline := "Linha 1\n```go\nfmt.Println(\"oi\\n\")\n```\nFim"
+	if got2 := NormalizeEscapedNewlines(multiline); got2 != multiline {
+		t.Fatalf("não deveria alterar código/multilinhas: %q", got2)
+	}
+
+	// 3. Caminho Windows como C:\notes -> não corrompe
+	winPath := `Abra C:\notes\arquivo.txt`
+	if got3 := NormalizeEscapedNewlines(winPath); got3 != winPath {
+		t.Fatalf("não deveria alterar caminho Windows: %q", got3)
+	}
+}
+
 func TestClient_SendMediaBatch_AlbumAndSetMyCommands(t *testing.T) {
 	tmp := t.TempDir()
 	p1 := filepath.Join(tmp, "a.png")

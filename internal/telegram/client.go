@@ -305,6 +305,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, mar
 
 // SendMessageReturningID envia texto ao Telegram e retorna o message_id da última mensagem enviada.
 func (c *Client) SendMessageReturningID(ctx context.Context, chatID int64, text string, markup *InlineKeyboardMarkup) (int64, error) {
+	text = NormalizeEscapedNewlines(text)
 	chunks := splitMessage(text, 4000)
 	var lastID int64
 	for i, chunk := range chunks {
@@ -334,6 +335,7 @@ func (c *Client) SendMessageReturningID(ctx context.Context, chatID int64, text 
 
 // EditMessageText atualiza uma mensagem existente do bot usando HTML seguro (ignora "message is not modified").
 func (c *Client) EditMessageText(ctx context.Context, chatID, messageID int64, text string) error {
+	text = NormalizeEscapedNewlines(text)
 	chunks := splitMessage(text, 4000)
 	chunk := chunks[0]
 	payload := map[string]any{
@@ -426,6 +428,45 @@ func markdownToTelegramHTML(md string) string {
 	}
 	for i, cb := range codeBlocks {
 		out = strings.ReplaceAll(out, fmt.Sprintf("\x00TG_CB_%d\x00", i), cb)
+	}
+	return out
+}
+
+// NormalizeEscapedNewlines converte sequências literais `\n` / `\r\n` em quebras de linha reais
+// quando o texto (ex.: vindo de chamadas JSON/MCP com escape duplo) não possui quebras reais
+// ou traz `\n\n` explícitos fora de blocos/trechos de código (`...` / ```...```).
+func NormalizeEscapedNewlines(text string) string {
+	if !strings.Contains(text, `\n`) {
+		return text
+	}
+
+	var codeBlocks []string
+	out := reFencedCode.ReplaceAllStringFunc(text, func(match string) string {
+		tok := fmt.Sprintf("\x00NEN_CB_%d\x00", len(codeBlocks))
+		codeBlocks = append(codeBlocks, match)
+		return tok
+	})
+	var inlineCodes []string
+	out = reInlineCode.ReplaceAllStringFunc(out, func(match string) string {
+		tok := fmt.Sprintf("\x00NEN_IC_%d\x00", len(inlineCodes))
+		inlineCodes = append(inlineCodes, match)
+		return tok
+	})
+
+	// Só converte se o texto fora de código não tiver quebras reais (caso clássico de MCP/JSON double-escape)
+	// ou se contiver `\n\n` explícitos, evitando quebrar caminhos Windows como C:\notes.
+	hasRealNewline := strings.Contains(out, "\n")
+	hasDoubleEscapedBlank := strings.Contains(out, `\n\n`)
+	if (!hasRealNewline || hasDoubleEscapedBlank) && !strings.Contains(out, `:\`) {
+		out = strings.ReplaceAll(out, `\r\n`, "\n")
+		out = strings.ReplaceAll(out, `\n`, "\n")
+	}
+
+	for i, ic := range inlineCodes {
+		out = strings.ReplaceAll(out, fmt.Sprintf("\x00NEN_IC_%d\x00", i), ic)
+	}
+	for i, cb := range codeBlocks {
+		out = strings.ReplaceAll(out, fmt.Sprintf("\x00NEN_CB_%d\x00", i), cb)
 	}
 	return out
 }
@@ -531,6 +572,7 @@ func (c *Client) SendMedia(ctx context.Context, chatID int64, filePath, caption 
 		return "", fmt.Errorf("arquivo excede o limite de 50 MB do Telegram (%d bytes)", info.Size())
 	}
 
+	caption = NormalizeEscapedNewlines(caption)
 	resolved := ResolveMediaKind(filePath, info.Size(), kind, asDocument)
 	switch resolved {
 	case MediaPhoto:
@@ -751,7 +793,7 @@ func (c *Client) SendMediaBatch(ctx context.Context, chatID int64, items []Media
 		resolved = append(resolved, MediaGroupItem{
 			Type:     kind,
 			FilePath: it.FilePath,
-			Caption:  it.Caption,
+			Caption:  NormalizeEscapedNewlines(it.Caption),
 		})
 	}
 
