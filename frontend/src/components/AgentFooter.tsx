@@ -1,5 +1,5 @@
 import React from 'react'
-import { SettingsIcon } from './icons'
+import { ClockIcon, SettingsIcon } from './icons'
 import { BrowserStatusPill } from './BrowserStatusPill'
 import { AgentInfo, AgentAuthStatus } from '../types'
 
@@ -11,6 +11,7 @@ interface AgentFooterProps {
   theme: 'dark' | 'light'
   onToggleTheme: () => void
   onOpenSettings: () => void
+  onOpenSchedules?: () => void
   onOpenBrowserSettings?: () => void
 }
 
@@ -20,6 +21,7 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
   onLogin,
   loginPending = false,
   onOpenSettings,
+  onOpenSchedules,
   onOpenBrowserSettings
 }) => {
   const email = agentInfo?.email
@@ -155,9 +157,35 @@ export const AgentFooter: React.FC<AgentFooterProps> = ({
         </button>
       ) : null}
 
-      {/* Botões de Ação do Rodapé: indicador do navegador + configurações */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: account || loggedOut ? 0 : 'auto', flexShrink: 0 }}>
+      {/* Botões de Ação do Rodapé: indicador do navegador + automações + configurações */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: account || loggedOut ? 0 : 'auto', flexShrink: 0 }}>
         <BrowserStatusPill onClick={onOpenBrowserSettings} compact />
+        {onOpenSchedules && (
+          <button
+            onClick={onOpenSchedules}
+            title="Automações & Bot Remoto"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 32,
+              height: 32,
+              borderRadius: '50%',
+              color: 'var(--text-secondary)',
+              transition: 'background 0.2s, color 0.2s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)'
+              e.currentTarget.style.color = 'var(--text-primary)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent'
+              e.currentTarget.style.color = 'var(--text-secondary)'
+            }}
+          >
+            <ClockIcon size={17} />
+          </button>
+        )}
         <button
           onClick={onOpenSettings}
           title="Configurações"

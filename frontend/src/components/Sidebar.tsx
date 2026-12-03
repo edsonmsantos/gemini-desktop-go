@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { FolderIcon, GeminiSparkle, MoreVerticalIcon, PenIcon, SearchIcon, SidebarCollapseIcon, SpinnerIcon, TrashIcon } from './icons'
 import { WorkspaceList } from './WorkspaceList'
 import { AgentFooter } from './AgentFooter'
-import { AgentInfo, AgentAuthStatus, Conversation, Workspace } from '../types'
+import { AgentInfo, AgentAuthStatus, Conversation, SettingsTab, Workspace } from '../types'
 import { deleteFolder, fetchConversations, openArtifactFolder, setConversationFolder } from '../api'
 
 interface SidebarProps {
@@ -22,7 +22,7 @@ interface SidebarProps {
   onDeleteConversation: (id: string) => void
   onRenameConversation: (id: string, newTitle: string) => Promise<void>
   onSelectCwd: (cwd: string) => void
-  onOpenSettings: (tab?: 'general' | 'mcp' | 'skills' | 'prompts' | 'browser') => void
+  onOpenSettings: (tab?: SettingsTab) => void
   onOpenBrowserSettings?: () => void
   onMoveConversation?: (id: string, folder: string) => void
 }
@@ -1310,6 +1310,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         theme={theme}
         onToggleTheme={onToggleTheme}
         onOpenSettings={() => onOpenSettings('general')}
+        onOpenSchedules={() => onOpenSettings('schedules')}
         onOpenBrowserSettings={onOpenBrowserSettings || (() => onOpenSettings('browser'))}
       />
       {/* Menu de Contexto flutuante (botão direito) da conversa */}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { CloseIcon, GlobeIcon, RefreshIcon, SpinnerIcon } from './icons'
-import { ChangedFile, DiagnosticsInfo, MCPServer, SavedPrompt, Skill, WorkspaceInstructionFile } from '../types'
+import { CloseIcon, ClockIcon, GlobeIcon, RefreshIcon, SendIcon, SpinnerIcon } from './icons'
+import { ChangedFile, DiagnosticsInfo, MCPServer, SavedPrompt, SettingsTab, Skill, WorkspaceInstructionFile } from '../types'
 import {
   fetchMCPServers,
   fetchSkills,
@@ -18,10 +18,13 @@ import {
   revealLogsFolder,
   fetchChangedFiles,
   fetchFileDiff,
-  openInEditor
+  openInEditor,
+  exportConversationsBulk
 } from '../api'
 import { BrowserSetupWizard } from './BrowserSetupWizard'
 import { DiffViewer } from './DiffViewer'
+import { SchedulesTab } from './SchedulesTab'
+import { TelegramBotTab } from './TelegramBotTab'
 
 // Cor do rótulo de status do git (M=modificado, A=adicionado, D=removido, ?=novo).
 function statusColor(status: string): string {
@@ -40,8 +43,9 @@ interface SettingsModalProps {
   agentCmd: string
   theme: 'dark' | 'light'
   onToggleTheme: () => void
-  initialTab?: 'general' | 'mcp' | 'skills' | 'prompts' | 'browser' | 'developer'
+  initialTab?: SettingsTab
   cwd?: string
+  onSelectConversation?: (id: string) => void
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -52,9 +56,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   theme,
   onToggleTheme,
   initialTab = 'general',
-  cwd
+  cwd,
+  onSelectConversation
 }) => {
-  const [activeTab, setActiveTab] = useState<'general' | 'mcp' | 'skills' | 'prompts' | 'browser' | 'developer'>(initialTab)
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab)
+    }
+  }, [isOpen, initialTab])
 
   // Estado do Modo Desenvolvedor
   const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(false)
@@ -67,6 +78,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Tipo de execução padrão ("ask" pergunta sempre | "full" acesso completo | "total" acesso total)
   const [executionMode, setExecutionMode] = useState<'ask' | 'full' | 'total'>('ask')
   const [isSavingExecutionMode, setIsSavingExecutionMode] = useState<boolean>(false)
+  const [exportingBulk, setExportingBulk] = useState<boolean>(false)
+  const [exportBulkFeedback, setExportBulkFeedback] = useState<string | null>(null)
 
   // Diagnóstico
   const [diagnosticsInfo, setDiagnosticsInfo] = useState<DiagnosticsInfo | null>(null)
@@ -488,7 +501,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div
         style={{
-          width: activeTab === 'mcp' || activeTab === 'prompts' || activeTab === 'browser' || activeTab === 'developer' ? 620 : 480,
+          width: activeTab === 'schedules' || activeTab === 'telegram' ? 720 : activeTab === 'mcp' || activeTab === 'prompts' || activeTab === 'browser' || activeTab === 'developer' ? 640 : 480,
           maxWidth: '92vw',
           maxHeight: '85vh',
           backgroundColor: 'var(--bg-modal)',
@@ -523,7 +536,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Abas */}
-        <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 6 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 6 }}>
           <button
             type="button"
             onClick={() => setActiveTab('general')}
@@ -639,6 +652,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {savedPrompts.length}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('schedules')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: 14,
+              fontSize: 13,
+              fontWeight: 500,
+              backgroundColor: activeTab === 'schedules' ? 'var(--bg-pill-hover)' : 'transparent',
+              color: activeTab === 'schedules' ? 'var(--text-primary)' : 'var(--text-muted)',
+              border: 'none',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              transition: 'background 0.15s, color 0.15s'
+            }}
+          >
+            <ClockIcon size={14} />
+            <span>Automações</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('telegram')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: 14,
+              fontSize: 13,
+              fontWeight: 500,
+              backgroundColor: activeTab === 'telegram' ? 'var(--bg-pill-hover)' : 'transparent',
+              color: activeTab === 'telegram' ? 'var(--text-primary)' : 'var(--text-muted)',
+              border: 'none',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              transition: 'background 0.15s, color 0.15s'
+            }}
+          >
+            <SendIcon size={14} />
+            <span>Bot Telegram</span>
           </button>
           <button
             type="button"
@@ -905,6 +960,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }}
                 >
                   {isDeveloperMode ? 'Ligado' : 'Desligado'}
+                </button>
+              </div>
+            </div>
+
+            {/* Backup e Exportação em Massa */}
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Backup do Histórico
+              </label>
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  backgroundColor: 'var(--bg-sidebar)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Exportar Todas as Conversas (.zip)
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.4 }}>
+                    {exportBulkFeedback || 'Gera um arquivo ZIP em Downloads com todas as conversas em Markdown e JSON.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={exportingBulk}
+                  onClick={async () => {
+                    setExportingBulk(true)
+                    setExportBulkFeedback(null)
+                    try {
+                      const res = await exportConversationsBulk()
+                      setExportBulkFeedback(`${res.count} conversa(s) salva(s) em ${res.displayPath}`)
+                    } catch (err) {
+                      setExportBulkFeedback(err instanceof Error ? err.message : 'Falha ao exportar conversas')
+                    } finally {
+                      setExportingBulk(false)
+                    }
+                  }}
+                  style={{
+                    padding: '7px 14px',
+                    borderRadius: 8,
+                    backgroundColor: 'var(--bg-pill)',
+                    border: '1px solid var(--border-card)',
+                    color: 'var(--text-primary)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: exportingBulk ? 'wait' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  {exportingBulk ? 'Exportando...' : 'Exportar (.zip)'}
                 </button>
               </div>
             </div>
@@ -1610,6 +1723,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5, padding: '0 2px' }}>
               💡 Em uma conversa, digite <code style={{ fontFamily: 'var(--font-mono)' }}>@</code> no campo de mensagem para inserir um prompt salvo.
             </div>
+          </div>
+        )}
+
+        {/* Conteúdo da Aba Automações (Tarefas Agendadas) */}
+        {activeTab === 'schedules' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+            <SchedulesTab
+              defaultCwd={cwd || ''}
+              onOpenConversation={(convId) => {
+                onClose()
+                onSelectConversation?.(convId)
+              }}
+            />
+          </div>
+        )}
+
+        {/* Conteúdo da Aba Bot Remoto (Telegram) */}
+        {activeTab === 'telegram' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+            <TelegramBotTab defaultCwd={cwd || ''} />
           </div>
         )}
 

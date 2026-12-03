@@ -8,9 +8,8 @@ import { selectFilesViaWails, fetchSkills, fetchSavedPrompts } from '../api'
 import { PromptsPalette } from './PromptsPalette'
 
 interface PromptBarProps {
-  prompt: string
-  onChangePrompt: (val: string) => void
-  onSend: () => void
+  draftResetKey?: number
+  onSend: (text: string) => void
   onCancel: () => void
   isStreaming: boolean
   models: Model[]
@@ -116,9 +115,8 @@ const SkillItemRow: React.FC<SkillItemRowProps> = ({ skill, isSelected, onSelect
   )
 }
 
-export const PromptBar: React.FC<PromptBarProps> = ({
-  prompt,
-  onChangePrompt,
+export const PromptBar: React.FC<PromptBarProps> = React.memo(({
+  draftResetKey = 0,
   onSend,
   onCancel,
   isStreaming,
@@ -138,6 +136,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   loginPending = false,
   authError = null
 }) => {
+  const [prompt, setPrompt] = useState<string>('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const paletteRef = useRef<HTMLDivElement>(null)
   const isPastingRef = useRef<boolean>(false)
@@ -170,10 +169,19 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   }, [])
 
   useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto'
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 200)}px`
+    if (draftResetKey > 0) {
+      setPrompt('')
     }
+  }, [draftResetKey])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    const raf = requestAnimationFrame(() => {
+      el.style.height = 'auto'
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`
+    })
+    return () => cancelAnimationFrame(raf)
   }, [prompt])
 
   // Verificação e ativação das paletas (skills: / ou $, prompts: @)
@@ -320,7 +328,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     const after = prompt.slice(tokenRange.end)
     const replacement = `/${skill.slug} `
     const newPrompt = `${before}${replacement}${after}`
-    onChangePrompt(newPrompt)
+    setPrompt(newPrompt)
     setShowSkills(false)
 
     requestAnimationFrame(() => {
@@ -339,7 +347,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     const after = prompt.slice(promptTokenRange.end)
     const cleanContent = sp.content.endsWith(' ') || sp.content.endsWith('\n') ? sp.content : `${sp.content} `
     const newPrompt = `${before}${cleanContent}${after}`
-    onChangePrompt(newPrompt)
+    setPrompt(newPrompt)
     setShowPrompts(false)
 
     requestAnimationFrame(() => {
@@ -353,6 +361,15 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   }
 
   const canSend = (prompt.trim().length > 0 || files.length > 0) && !isStreaming && !locked
+
+  const submitPrompt = useCallback(() => {
+    const text = prompt.trim()
+    if ((!text && files.length === 0) || isStreaming || locked) return
+    setPrompt('')
+    setShowSkills(false)
+    setShowPrompts(false)
+    onSend(text)
+  }, [prompt, files.length, isStreaming, locked, onSend])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     handlePasteKeyDown(e)
@@ -429,7 +446,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       if (canSend) {
-        onSend()
+        submitPrompt()
       }
     }
   }
@@ -963,9 +980,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           value={prompt}
           disabled={locked}
           onChange={(e) => {
-            onChangePrompt(e.target.value)
+            const val = e.target.value
+            const pos = e.target.selectionStart
+            setPrompt(val)
             if (!isPastingRef.current) {
-              checkTriggers(e.target.value, e.target.selectionStart)
+              checkTriggers(val, pos)
             }
           }}
           onKeyUp={(e) => {
@@ -1074,7 +1093,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           ) : (
             <button
               type="button"
-              onClick={onSend}
+              onClick={submitPrompt}
               disabled={!canSend}
               title="Enviar mensagem (Enter)"
               style={{
@@ -1096,4 +1115,4 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       </div>
     </div>
   )
-}
+})

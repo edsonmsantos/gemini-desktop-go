@@ -14,6 +14,8 @@ import (
 const (
 	browserBridgeBegin = "<!-- gemini-desktop:browser-bridge:begin -->"
 	browserBridgeEnd   = "<!-- gemini-desktop:browser-bridge:end -->"
+	telegramBegin      = "<!-- gemini-desktop:telegram:begin -->"
+	telegramEnd        = "<!-- gemini-desktop:telegram:end -->"
 )
 
 // browserBridgeInstructions ensina o agy a usar as tools browser_* do MCP
@@ -51,6 +53,25 @@ Nunca faça por conta própria: logout/"Sair", login (nem preencher credenciais)
 enviar/excluir/aprovar formulários, comprar, responder mensagens. Leitura e
 navegação são livres. Nunca envie conteúdo de página para serviços externos.`
 
+const telegramInstructions = `## Bot do Telegram do Gemini Desktop (envio de mídias e mensagens)
+
+O MCP server "geminidesktop-telegram" expõe ferramentas para conversar e enviar arquivos
+diretamente ao usuário no Telegram vinculado ao Gemini Desktop:
+
+- telegram_send_media(file_path, caption?, media_type?, as_document?, chat_id?, conversation_id?):
+  Envia qualquer mídia local (foto PNG/JPG/WEBP, GIF/animação, áudio MP3/WAV/M4A, nota de voz
+  OGG/OPUS, vídeo MP4/WEBM, PDF ou qualquer documento até 50 MB) para o usuário no Telegram.
+  Prefira media_type="auto" (padrão) ou especifique "voice" para notas de voz OGG/OPUS,
+  "audio" para faixas de áudio, "photo" para imagens ou as_document=true para enviar sem compressão.
+- telegram_send_message(text, chat_id?, conversation_id?):
+  Envia mensagens de progresso ou texto diretamente para o chat autorizado no Telegram.
+- telegram_status():
+  Consulta o estado do bot e lista os chat_id autorizados.
+
+Sempre que o usuário pedir para enviar/mandar uma imagem, gráfico, PDF, áudio, vídeo ou
+documento para o Telegram (ou durante turnos iniciados pelo Telegram quando gerar mídias
+intermediárias importantes), chame telegram_send_media com o caminho absoluto do arquivo.`
+
 // ensureAgentInstructions injeta o bloco de instruções do browser-bridge em
 // ~/.gemini/AGENTS.md (arquivo que o agy carrega automaticamente em toda sessão).
 // Erros são apenas logados.
@@ -74,6 +95,8 @@ func ensureAgentInstructions() {
 
 	block := browserBridgeBegin + "\n" + browserBridgeInstructions + "\n" + browserBridgeEnd
 	updated := upsertMarkedBlock(string(existing), browserBridgeBegin, browserBridgeEnd, block)
+	tgBlock := telegramBegin + "\n" + telegramInstructions + "\n" + telegramEnd
+	updated = upsertMarkedBlock(updated, telegramBegin, telegramEnd, tgBlock)
 	if updated == string(existing) {
 		return // nada a fazer (idempotente)
 	}
@@ -82,7 +105,7 @@ func ensureAgentInstructions() {
 		log.Printf("[mcp] aviso: não foi possível escrever %s: %v", path, err)
 		return
 	}
-	log.Printf("[mcp] instruções do browser-bridge injetadas em %s", path)
+	log.Printf("[mcp] instruções do browser-bridge e telegram injetadas em %s", path)
 }
 
 // upsertMarkedBlock substitui (ou anexa) o bloco entre begin/end no conteúdo,

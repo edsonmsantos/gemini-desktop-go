@@ -14,11 +14,22 @@ import (
 // mcpBridgeServerName é o nome com que o browser-bridge é registrado no agy.
 const mcpBridgeServerName = "browser-bridge"
 
-// RegisterBrowserBridgeMCP garante que o agy conheça o browser-bridge como MCP
-// stdio, apontando para este executável com o subcomando "mcp-bridge".
-//
-// É idempotente: se já estiver registrado, não faz nada. Retorna (registered,
-// err): registered=true quando o registro foi criado/confirmado nesta chamada.
+// mcpTelegramServerName é o nome com que a ponte do Telegram é registrada no agy.
+const mcpTelegramServerName = "geminidesktop-telegram"
+
+type builtinMCPServer struct {
+	name       string
+	subcommand string
+}
+
+var builtinMCPServers = []builtinMCPServer{
+	{name: mcpBridgeServerName, subcommand: "mcp-bridge"},
+	{name: mcpTelegramServerName, subcommand: "mcp-telegram"},
+}
+
+// RegisterBrowserBridgeMCP garante que o agy conheça os servidores MCP embutidos
+// (browser-bridge e geminidesktop-telegram) via stdio. Mantém a assinatura
+// original para compatibilidade com chamadas existentes.
 func (s *Server) RegisterBrowserBridgeMCP(ctx context.Context) (bool, error) {
 	s.mcpMu.Lock()
 	client := s.mcpClient
@@ -30,15 +41,11 @@ func (s *Server) RegisterBrowserBridgeMCP(ctx context.Context) (bool, error) {
 
 	list, err := client.List(ctx)
 	if err != nil {
-		if errors.Is(err, mcp.ErrMCPUnavailable) {
-			return false, err
-		}
 		return false, err
 	}
+	existing := make(map[string]bool, len(list))
 	for _, srv := range list {
-		if srv.Name == mcpBridgeServerName {
-			return false, nil // já registrado
-		}
+		existing[srv.Name] = true
 	}
 
 	exePath, err := os.Executable()
@@ -50,11 +57,18 @@ func (s *Server) RegisterBrowserBridgeMCP(ctx context.Context) (bool, error) {
 		return false, errors.New("executável temporário de bindings; registro ignorado")
 	}
 
-	if err := client.Add(ctx, mcpBridgeServerName, exePath, "mcp-bridge"); err != nil {
-		return false, err
+	registeredAny := false
+	for _, spec := range builtinMCPServers {
+		if existing[spec.name] {
+			continue
+		}
+		if err := client.Add(ctx, spec.name, exePath, spec.subcommand); err != nil {
+			return registeredAny, err
+		}
+		log.Printf("[mcp] %s registrado no agy (%s %s)", spec.name, exePath, spec.subcommand)
+		registeredAny = true
 	}
-	log.Printf("[mcp] browser-bridge registrado no agy (%s mcp-bridge)", exePath)
-	return true, nil
+	return registeredAny, nil
 }
 
 // EnsureBrowserBridgeMCP registra com timeout próprio e apenas loga falhas

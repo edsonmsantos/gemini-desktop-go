@@ -29,8 +29,10 @@ import (
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/license"
 	"geminidesktop-go/internal/mcp"
+	"geminidesktop-go/internal/scheduler"
 	"geminidesktop-go/internal/skills"
 	"geminidesktop-go/internal/store"
+	"geminidesktop-go/internal/telegram"
 	"geminidesktop-go/internal/updater"
 
 	"github.com/edsonmsantos/browser-bridge/policymgr"
@@ -93,6 +95,7 @@ type Server struct {
 	convSessions   map[string]string // convID -> sessionID
 	sessConvs      map[string]string // sessionID -> convID
 	orphanSessions map[string]bool   // sessionID -> bool (sessões de processos anteriores encerrados)
+	loadMu         sync.Mutex        // serializa chamadas session/load evitando replay concorrente com prompt
 
 	clientsMu sync.Mutex
 	wsClients map[*websocket.Conn]bool
@@ -140,6 +143,13 @@ type Server struct {
 	updaterInfo   *updater.UpdateInfo
 	updaterError  string
 	checkUpdateFn func() (*updater.UpdateInfo, error)
+
+	scheduler          *scheduler.Scheduler
+	telegramBot        *telegram.Bot
+	attachmentsStopCh  chan struct{}
+
+	tgSentMu    sync.Mutex
+	tgSentMedia map[string]map[string]bool // convID ("*" = ativo sem convID) -> cleanPath -> true
 }
 
 type mcpCacheEntry struct {
@@ -180,14 +190,43 @@ func NewServerV2(client *acp.Client, defaultCwd string, staticFS fs.FS, st *stor
 		browserBridgePort: 9223,
 		mcpClient:         mcp.NewClient("agy"),
 		updateChannel:     "stable",
+		tgSentMedia:       make(map[string]map[string]bool),
 	}
 
 	if s.client != nil {
 		s.client.SetOnExitHandler(s.handleAgentExit)
 	}
 
+	s.initScheduler()
+	s.initTelegramBot()
 	s.setupRoutes()
 	return s
+}
+
+// StartAutomation inicia o agendador de tarefas e o bot do Telegram conforme a configuração.
+func (s *Server) StartAutomation(cfg *config.Config) {
+	if s.scheduler != nil {
+		s.scheduler.Start()
+	}
+	if s.telegramBot != nil && cfg != nil {
+		s.telegramBot.ApplyConfig(cfg.Telegram, s.defaultCWD, cfg.GetDefaultExecutionMode())
+	}
+	// Limpeza periódica de anexos do Telegram (> 7 dias)
+	s.startAttachmentsCleanupLoop(7 * 24 * time.Hour)
+}
+
+// StopAutomation encerra o bot e o agendador de forma limpa.
+func (s *Server) StopAutomation() {
+	if s.attachmentsStopCh != nil {
+		close(s.attachmentsStopCh)
+		s.attachmentsStopCh = nil
+	}
+	if s.telegramBot != nil {
+		s.telegramBot.Stop()
+	}
+	if s.scheduler != nil {
+		s.scheduler.Stop()
+	}
 }
 
 func (s *Server) handleAgentExit() {
@@ -375,7 +414,8 @@ func (s *Server) ensureActiveSession(ctx context.Context, conv *store.Conversati
 	}
 
 	s.convMu.Lock()
-	isOrphan := s.orphanSessions[conv.ACPSessionID] || conv.ACPSessionID == ""
+	activeSessID := s.convSessions[conv.ID]
+	isOrphan := s.orphanSessions[conv.ACPSessionID] || conv.ACPSessionID == "" || activeSessID != conv.ACPSessionID
 	s.convMu.Unlock()
 
 	if !isOrphan {
@@ -384,6 +424,16 @@ func (s *Server) ensureActiveSession(ctx context.Context, conv *store.Conversati
 
 	// Se a sessão for órfã (o processo anterior do agente encerrou), tenta retomar com session/load
 	if conv.ACPSessionID != "" {
+		s.loadMu.Lock()
+		// Re-checa após adquirir lock caso outra goroutine (ex.: /resume) já tenha carregado.
+		s.convMu.Lock()
+		alreadyLoaded := s.convSessions[conv.ID] == conv.ACPSessionID && !s.orphanSessions[conv.ACPSessionID]
+		s.convMu.Unlock()
+		if alreadyLoaded {
+			s.loadMu.Unlock()
+			return conv.ACPSessionID, nil
+		}
+
 		loadErr := s.client.LoadSession(ctx, conv.ACPSessionID)
 		if loadErr == nil {
 			s.convMu.Lock()
@@ -391,8 +441,10 @@ func (s *Server) ensureActiveSession(ctx context.Context, conv *store.Conversati
 			s.convSessions[conv.ID] = conv.ACPSessionID
 			s.sessConvs[conv.ACPSessionID] = conv.ID
 			s.convMu.Unlock()
+			s.loadMu.Unlock()
 			return conv.ACPSessionID, nil
 		}
+		s.loadMu.Unlock()
 		log.Printf("[server] session/load falhou (%v), criando nova sessão para conversa %s", loadErr, conv.ID)
 	}
 
@@ -404,6 +456,9 @@ func (s *Server) ensureActiveSession(ctx context.Context, conv *store.Conversati
 
 	if conv.ModelID != "" {
 		_ = s.client.SetModel(ctx, newSessID, conv.ModelID)
+	}
+	if conv.ModeID != "" {
+		_ = s.client.SetMode(ctx, newSessID, conv.ModeID)
 	}
 
 	if s.store != nil {
@@ -537,6 +592,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/clipboard/image", s.handleClipboardImage)
 	s.mux.HandleFunc("GET /api/conversations/{id}/artifacts", s.handleArtifacts)
 	s.mux.HandleFunc("POST /api/export/pdf", s.handleExportPDF)
+	s.mux.HandleFunc("POST /api/export/conversations", s.handleExportConversations)
 	s.mux.HandleFunc("POST /api/open-url", s.handleOpenURL)
 	s.mux.HandleFunc("POST /api/artifacts/open", s.handleOpenArtifact)
 	s.mux.HandleFunc("POST /api/artifacts/reveal", s.handleRevealArtifact)
@@ -557,6 +613,26 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("POST /api/prompts", s.handleCreatePrompt)
 	s.mux.HandleFunc("PUT /api/prompts/{id}", s.handleUpdatePrompt)
 	s.mux.HandleFunc("DELETE /api/prompts/{id}", s.handleDeletePrompt)
+
+	// Tarefas Agendadas (Cron)
+	s.mux.HandleFunc("GET /api/schedules", s.handleListSchedules)
+	s.mux.HandleFunc("POST /api/schedules", s.handleCreateSchedule)
+	s.mux.HandleFunc("PUT /api/schedules/{id}", s.handleUpdateSchedule)
+	s.mux.HandleFunc("POST /api/schedules/{id}/toggle", s.handleToggleSchedule)
+	s.mux.HandleFunc("POST /api/schedules/{id}/run", s.handleRunScheduleNow)
+	s.mux.HandleFunc("DELETE /api/schedules/{id}", s.handleDeleteSchedule)
+	s.mux.HandleFunc("GET /api/schedules/{id}/runs", s.handleListScheduleRuns)
+
+	// Acesso Remoto via Bot (Telegram)
+	s.mux.HandleFunc("GET /api/telegram/status", s.handleTelegramStatus)
+	s.mux.HandleFunc("POST /api/telegram/config", s.handleTelegramConfig)
+	s.mux.HandleFunc("POST /api/telegram/pairing-code", s.handleTelegramPairingCode)
+	s.mux.HandleFunc("DELETE /api/telegram/chats/{chatId}", s.handleTelegramDeleteChat)
+	s.mux.HandleFunc("PATCH /api/telegram/chats/{chatId}", s.handleTelegramUpdateChat)
+	s.mux.HandleFunc("POST /api/telegram/chats/{chatId}/test", s.handleTelegramTestChat)
+	s.mux.HandleFunc("POST /api/telegram/attachments/cleanup", s.handleTelegramAttachmentsCleanup)
+	s.mux.HandleFunc("POST /api/telegram/send-media", s.handleTelegramSendMedia)
+	s.mux.HandleFunc("POST /api/telegram/send-message", s.handleTelegramSendMessage)
 
 	// Modo Desenvolvedor e Configurações de Runtime
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
@@ -1185,7 +1261,7 @@ func (s *Server) handleConversationCapabilities(w http.ResponseWriter, r *http.R
 	}
 
 	s.convMu.Lock()
-	isOrphan := s.orphanSessions[conv.ACPSessionID] || conv.ACPSessionID == ""
+	isOrphan := s.orphanSessions[conv.ACPSessionID] || conv.ACPSessionID == "" || s.convSessions[conv.ID] != conv.ACPSessionID
 	s.convMu.Unlock()
 
 	if isOrphan {
@@ -1307,27 +1383,7 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	trimmedText := strings.TrimSpace(req.Text)
-	if trimmedText == "" && len(req.Files) == 0 {
-		http.Error(w, "prompt text or files required", http.StatusBadRequest)
-		return
-	}
-
-	if len(req.Files) > 10 {
-		http.Error(w, "máximo de 10 arquivos permitidos", http.StatusBadRequest)
-		return
-	}
-
-	var invalidFiles []string
-	for _, f := range req.Files {
-		if !filepath.IsAbs(f) {
-			invalidFiles = append(invalidFiles, f)
-			continue
-		}
-		if _, err := os.Stat(f); err != nil {
-			invalidFiles = append(invalidFiles, f)
-		}
-	}
+	contentBlocks, metaJSON, invalidFiles, err := buildPromptContentBlocks(req.Text, req.Files)
 	if len(invalidFiles) > 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -1337,13 +1393,9 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-
-	// Validação prévia de imagens antes de enviar para o agente
-	for _, f := range req.Files {
-		if err := validateImageFile(f); err != nil {
-			http.Error(w, fmt.Sprintf("arquivo de imagem inválido: %s", f), http.StatusBadRequest)
-			return
-		}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	// Garante que o agente está ativo e recupera/cria sessão válida (com auto-respawn se morreu)
@@ -1354,6 +1406,7 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 	}
 
 	// Se for a 1ª mensagem e a conversa estiver sem título, define título com os primeiros ~60 caracteres
+	trimmedText := strings.TrimSpace(req.Text)
 	if conv.Title == "" {
 		title := trimmedText
 		if title == "" && len(req.Files) > 0 {
@@ -1363,46 +1416,6 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 			title = string(titleRunes[:60]) + "..."
 		}
 		_ = s.store.UpdateConversationTitle(id, title)
-	}
-
-	// Montagem de content blocks ACP e referências para meta
-	var contentBlocks []interface{}
-	if trimmedText != "" {
-		contentBlocks = append(contentBlocks, map[string]string{
-			"type": "text",
-			"text": req.Text,
-		})
-	}
-
-	var metaFiles []string
-	for _, f := range req.Files {
-		metaFiles = append(metaFiles, fmt.Sprintf("%s (%s)", filepath.Base(f), f))
-
-		stat, err := os.Stat(f)
-		if err == nil && !stat.IsDir() && isImageFile(f, stat.Size()) {
-			data, err := os.ReadFile(f)
-			if err == nil {
-				mimeType := detectImageMime(f, data)
-				encoded := base64.StdEncoding.EncodeToString(data)
-				contentBlocks = append(contentBlocks, map[string]string{
-					"type":     "image",
-					"data":     encoded,
-					"mimeType": mimeType,
-				})
-				continue
-			}
-		}
-
-		contentBlocks = append(contentBlocks, map[string]string{
-			"type": "text",
-			"text": fmt.Sprintf("Arquivo anexado: %s", f),
-		})
-	}
-
-	var metaJSON string
-	if len(metaFiles) > 0 {
-		b, _ := json.Marshal(metaFiles)
-		metaJSON = string(b)
 	}
 
 	// Persiste mensagem do usuário ANTES de rodar o turno (durabilidade > latência)
@@ -1429,6 +1442,10 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 // startTurn processa eventos do ACP, persiste no SQLite, faz broadcast no WebSocket
 // e dispara notificação nativa no fim do turno (se habilitada).
 func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, eventCh chan acp.Event) {
+	s.startTurnWithObserver(id, sessID, contentBlocks, eventCh, nil)
+}
+
+func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interface{}, eventCh chan acp.Event, obs *TurnObserver) {
 	// Panic em goroutine própria CRASHA o processo (sem recover do net/http)
 	if s.client == nil {
 		ev := acp.Event{Type: "error", ConversationID: id, Error: &acp.ErrorEvent{Msg: "agente ACP indisponível (falha ao iniciar o agente)"}}
@@ -1438,10 +1455,18 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 		}
 		close(eventCh)
 		s.Broadcast(ev)
+		if obs != nil && obs.OnDone != nil {
+			obs.OnDone(TurnResult{ConversationID: id, SessionID: sessID, Error: ev.Error.Msg})
+		}
 		return
 	}
 	var turnText strings.Builder
 	var lastErr string
+	var stopReason string
+	var shotMu sync.Mutex
+	var screenshots []string
+	var shotWG sync.WaitGroup
+	turnStart := time.Now()
 
 	// SQLite indisponível: eventos seguem para a UI ao vivo, mas nada persiste
 	persist := s.store != nil
@@ -1462,12 +1487,26 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 					if persist {
 						_, _ = s.store.AppendOrUpdateChunk(id, "assistant", ev.MessageChunk.Text)
 					}
+					if obs != nil && obs.OnProgress != nil {
+						obs.OnProgress("", turnText.String())
+					}
 				}
 			case "thought_chunk":
 				if ev.ThoughtChunk != nil && persist {
 					_, _ = s.store.AppendOrUpdateChunk(id, "thought", ev.ThoughtChunk.Text)
 				}
 			case "tool_call":
+				if ev.ToolCall != nil {
+					if obs != nil && obs.OnProgress != nil {
+						label := strings.TrimSpace(ev.ToolCall.Title)
+						if label == "" {
+							label = strings.TrimSpace(ev.ToolCall.Name)
+						}
+						if label != "" {
+							obs.OnProgress(label, turnText.String())
+						}
+					}
+				}
 				if ev.ToolCall != nil && persist {
 					_, _ = s.store.UpsertToolCallMessage(id, ev.ToolCall.ID, string(ev.ToolCall.Status), ev.ToolCall.Title, ev.ToolCall.Kind, ev.ToolCall.Name, ev.ToolCall.RawInput, ev.ToolCall.RawOutput)
 
@@ -1484,7 +1523,9 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 							}
 						}
 						if isScreenshot {
+							shotWG.Add(1)
 							go func(convID, toolCallID string, sinceMs int64, tc acp.ToolCall) {
+								defer shotWG.Done()
 								shotPath, err := s.resolveLatestScreenshot(context.Background(), convID, sinceMs)
 								if err != nil {
 									log.Printf("[browser] falha ao resolver screenshot para tool_call %s: %v", toolCallID, err)
@@ -1492,6 +1533,12 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 								}
 								if shotPath == "" {
 									return
+								}
+								shotMu.Lock()
+								screenshots = append(screenshots, shotPath)
+								shotMu.Unlock()
+								if obs != nil && obs.OnScreenshot != nil {
+									obs.OnScreenshot(shotPath)
 								}
 								if err := s.store.AttachScreenshotToToolCall(convID, toolCallID, shotPath); err != nil {
 									log.Printf("[browser] falha ao anexar screenshot na store: %v", err)
@@ -1516,9 +1563,22 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 				// Não persiste: o pedido é interativo e efêmero. Ao recarregar a
 				// conversa, um card estático sem ação ficaria "pendurado" na UI.
 				// O modal ao vivo é alimentado pelo broadcast do WebSocket.
+				if ev.PermissionRequest != nil && obs != nil {
+					if obs.AutoApprovePermissions {
+						callID := ev.PermissionRequest.CallID
+						go func() {
+							_ = s.client.RespondPermission(callID, true)
+						}()
+						continue
+					}
+					if obs.OnPermission != nil {
+						obs.OnPermission(*ev.PermissionRequest)
+					}
+				}
 
 			case "turn_done":
 				if ev.TurnDone != nil {
+					stopReason = ev.TurnDone.StopReason
 					if persist {
 						_ = s.store.UpdateAssistantTurnDone(id, ev.TurnDone.StopReason)
 					}
@@ -1544,6 +1604,31 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 		// Turno encerrado com erro sem turn_done: avisa também
 		if lastErr != "" && s.notifications {
 			go s.desktopNotify("Gemini Desktop", "⚠️ O assistente teve um problema: "+snippetOf(lastErr))
+		}
+
+		if obs != nil && obs.OnDone != nil {
+			waitCh := make(chan struct{})
+			go func() {
+				shotWG.Wait()
+				close(waitCh)
+			}()
+			select {
+			case <-waitCh:
+			case <-time.After(2 * time.Second):
+			}
+			shotMu.Lock()
+			shotsCopy := append([]string(nil), screenshots...)
+			shotMu.Unlock()
+			mediaFiles := s.collectTurnMediaFiles(id, turnStart, turnText.String(), shotsCopy)
+			obs.OnDone(TurnResult{
+				ConversationID: id,
+				SessionID:      sessID,
+				Text:           strings.TrimSpace(turnText.String()),
+				Error:          lastErr,
+				StopReason:     stopReason,
+				Screenshots:    shotsCopy,
+				MediaFiles:     mediaFiles,
+			})
 		}
 	}()
 
@@ -1921,31 +2006,55 @@ func (s *Server) handleConversationResume(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-
-	if err := s.client.EnsureProcess(ctx); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	err = s.client.LoadSession(ctx, conv.ACPSessionID)
-	if errors.Is(err, acp.ErrResumeNotSupported) {
+	if conv.ACPSessionID == "" {
+		msgs, _ := s.store.GetMessages(id)
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"error": "agente não suporta retomada",
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"conversation": conv,
+			"messages":     msgs,
+			"sessionId":    "",
 		})
 		return
 	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 
-	s.convMu.Lock()
-	delete(s.orphanSessions, conv.ACPSessionID)
-	s.convMu.Unlock()
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+
+	s.convMu.RLock()
+	alreadyLoaded := s.convSessions[conv.ID] == conv.ACPSessionID && !s.orphanSessions[conv.ACPSessionID]
+	s.convMu.RUnlock()
+
+	// Evita chamar session/load se a sessão já estiver carregada ou em turno ativo
+	// (chamar session/load durante turno ativo faria replay histórico no chat).
+	if !alreadyLoaded && !s.client.HasActivePrompt(conv.ACPSessionID) {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+
+		if err := s.client.EnsureProcess(ctx); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		err = s.client.LoadSession(ctx, conv.ACPSessionID)
+		if errors.Is(err, acp.ErrResumeNotSupported) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "agente não suporta retomada",
+			})
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		s.convMu.Lock()
+		delete(s.orphanSessions, conv.ACPSessionID)
+		s.convSessions[conv.ID] = conv.ACPSessionID
+		s.sessConvs[conv.ACPSessionID] = conv.ID
+		s.convMu.Unlock()
+	}
 
 	msgs, _ := s.store.GetMessages(id)
 
@@ -1953,6 +2062,7 @@ func (s *Server) handleConversationResume(w http.ResponseWriter, r *http.Request
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"conversation": conv,
 		"messages":     msgs,
+		"sessionId":    conv.ACPSessionID,
 	})
 }
 
@@ -2178,6 +2288,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // BroadcastApprovalRequested envia notificação imediata via WebSocket para o frontend
+// e também encaminha aos chats vinculados do Telegram com botões inline.
 func (s *Server) BroadcastApprovalRequested(id, tool, summary, targetURL string) {
 	s.broadcastJSON(map[string]interface{}{
 		"type": "browser_approval_requested",
@@ -2188,6 +2299,9 @@ func (s *Server) BroadcastApprovalRequested(id, tool, summary, targetURL string)
 			"targetUrl": targetURL,
 		},
 	})
+	if s.telegramBot != nil {
+		go s.telegramBot.NotifyBrowserApproval(id, tool, summary, targetURL)
+	}
 }
 
 // BroadcastUpdateAvailable envia notificação de atualização disponível para o frontend via WebSocket

@@ -72,7 +72,10 @@ func Detect(agentBinary string) Status {
 
 // normalize reconhece "agy", "agy.exe", "GEMINI.CMD", caminhos absolutos, etc.
 func normalize(binaryPath string) string {
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(binaryPath)))
+	base := strings.ToLower(strings.TrimSpace(binaryPath))
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
 	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
 		base = strings.TrimSuffix(base, ext)
 	}

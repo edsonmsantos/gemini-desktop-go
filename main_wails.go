@@ -26,6 +26,7 @@ import (
 	"geminidesktop-go/internal/license"
 	"geminidesktop-go/internal/logger"
 	"geminidesktop-go/internal/mcpserver"
+	"geminidesktop-go/internal/mcptelegram"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/updater"
@@ -400,6 +401,10 @@ func (a *App) startup(ctx context.Context) {
 	a.server.SetDeveloperMode(cfg.IsDeveloperMode())
 	a.server.SetUpdateChannel(cfg.GetUpdateChannel())
 	a.server.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
+	if cfgPath, err := config.ConfigFilePath(); err == nil {
+		a.server.SetConfigPath(cfgPath)
+	}
+	a.server.StartAutomation(cfg)
 
 	// Verificação de licença da conta Google.
 	if cfg.LicenseRequired() {
@@ -414,6 +419,9 @@ func (a *App) startup(ctx context.Context) {
 	sessionToken := server.GenerateSessionToken()
 	a.sessionToken = sessionToken
 	a.server.SetSessionToken(sessionToken)
+	if err := a.server.WriteRuntimeInfo(); err != nil {
+		log.Printf("[runtime] aviso ao gravar runtime.json: %v", err)
+	}
 
 	go func() {
 		stop, err := bridge.StartInProcessWithCallback(cfg, func(id, tool, summary, targetURL string) {
@@ -635,6 +643,10 @@ func (a *App) domReady(ctx context.Context) {
 
 // shutdown limpa os recursos ao fechar a janela
 func (a *App) shutdown(ctx context.Context) {
+	if a.server != nil {
+		a.server.StopAutomation()
+		a.server.RemoveRuntimeInfo()
+	}
 	if a.trayStop != nil {
 		a.trayStop()
 	}
@@ -659,10 +671,14 @@ func init() {
 }
 
 func main() {
-	// Subcomando MCP stdio: expõe o browser-bridge ao agy sem abrir a GUI.
+	// Subcomando MCP stdio: expõe o browser-bridge ou Telegram ao agy sem abrir a GUI.
 	// (agy mcp add browser-bridge <este-exe> mcp-bridge)
 	if len(os.Args) > 1 && os.Args[1] == "mcp-bridge" {
 		mcpserver.Run(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp-telegram" {
+		mcptelegram.Run(updater.AppVersion)
 		return
 	}
 

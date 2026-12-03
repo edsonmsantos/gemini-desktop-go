@@ -40,8 +40,25 @@ type Config struct {
 	LicenseRequiredFlag        *bool       `json:"licenseRequired,omitempty"` // nil = true
 	DeveloperMode              *bool       `json:"developerMode,omitempty"`   // nil ou false = desligado (default), true = ligado
 	ScreenshotsBaseDir         string      `json:"screenshotsBaseDir,omitempty"`
-	UserSkillsDir              string      `json:"userSkillsDir,omitempty"`
-	DefaultExecutionMode       string      `json:"defaultExecutionMode,omitempty"` // "ask" (padrão) ou "full"
+	UserSkillsDir              string         `json:"userSkillsDir,omitempty"`
+	DefaultExecutionMode       string         `json:"defaultExecutionMode,omitempty"` // "ask" (padrão) ou "full"
+	Telegram                   TelegramConfig `json:"telegram,omitempty"`
+}
+
+// TelegramConfig armazena a configuração do bot de acesso remoto via Telegram.
+type TelegramConfig struct {
+	Enabled              bool   `json:"enabled"`
+	BotToken             string `json:"botToken,omitempty"`
+	DefaultCWD           string `json:"defaultCwd,omitempty"`
+	DefaultExecutionMode string `json:"defaultExecutionMode,omitempty"`
+}
+
+// GetTelegramExecutionMode retorna o modo de execução padrão das sessões do bot.
+func (c *Config) GetTelegramExecutionMode() string {
+	if c != nil && IsValidExecutionMode(c.Telegram.DefaultExecutionMode) {
+		return c.Telegram.DefaultExecutionMode
+	}
+	return c.GetDefaultExecutionMode()
 }
 
 // ExecutionModeAsk, ExecutionModeFull e ExecutionModeTotal são os valores
@@ -363,7 +380,7 @@ func LoadOrInit(customPath string) (*Config, error) {
 		return cfg, err
 	}
 
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := os.WriteFile(path, data, 0600); err != nil {
 		log.Printf("[aviso] falha ao escrever config.json: %v", err)
 	}
 	return cfg, nil
@@ -406,7 +423,7 @@ func (c *Config) Save(customPath string) error {
 	}
 
 	tmpFile := filepath.Join(dir, fmt.Sprintf(".config.tmp-%d", time.Now().UnixNano()))
-	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+	if err := os.WriteFile(tmpFile, data, 0600); err != nil {
 		return fmt.Errorf("falha ao escrever arquivo temporário: %w", err)
 	}
 

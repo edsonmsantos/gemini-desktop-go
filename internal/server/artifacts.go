@@ -131,18 +131,11 @@ func extractArtifactsFromMessages(messages []*store.Message, cwd string) []Artif
 	return out
 }
 
-// GET /api/conversations/{id}/artifacts — lista arquivos criados/modificados
-// no workspace da conversa ou gerados nas mensagens/tool_calls, ordenados por modificação desc.
-func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil {
-		http.Error(w, "store não configurado", http.StatusInternalServerError)
-		return
-	}
-	id := r.PathValue("id")
+// listConversationArtifactsRaw retorna artefatos gerados/modificados da conversa.
+func (s *Server) listConversationArtifactsRaw(id string) ([]Artifact, int, error) {
 	conv, err := s.store.GetConversation(id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
+		return nil, 0, err
 	}
 
 	artifactsMap := make(map[string]Artifact)
@@ -184,6 +177,22 @@ func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 	total := len(artifacts)
 	if total > artifactMaxFiles {
 		artifacts = artifacts[:artifactMaxFiles]
+	}
+	return artifacts, total, nil
+}
+
+// GET /api/conversations/{id}/artifacts — lista arquivos criados/modificados
+// no workspace da conversa ou gerados nas mensagens/tool_calls, ordenados por modificação desc.
+func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "store não configurado", http.StatusInternalServerError)
+		return
+	}
+	id := r.PathValue("id")
+	artifacts, total, err := s.listConversationArtifactsRaw(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")

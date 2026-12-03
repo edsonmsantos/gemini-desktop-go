@@ -200,3 +200,45 @@ func TestClient_MultiSessionEventRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestClient_LoadSessionSuppressesReplay(t *testing.T) {
+	ch := make(chan Event, 10)
+	c := &Client{
+		sessionChans:    map[string]chan<- Event{"sess-1": ch},
+		sessionQueues:   make(map[string]*sessionQueue),
+		errorEmitted:    make(map[string]bool),
+		loadingSessions: map[string]int{"sess-1": 1},
+	}
+
+	if !c.HasActivePrompt("sess-1") {
+		t.Fatalf("esperava HasActivePrompt=true para sessão com canal ativo")
+	}
+
+	// Eventos normais (replay de session/load) devem ser suprimidos enquanto loadingSessions > 0
+	c.emitEvent(Event{
+		Type:         "message_chunk",
+		SessionID:    "sess-1",
+		MessageChunk: &MessageChunk{Text: "mensagem antiga replayed"},
+	})
+	select {
+	case ev := <-ch:
+		t.Fatalf("evento de replay não deveria ter sido entregue: %+v", ev)
+	default:
+	}
+
+	// Erros críticos ainda devem passar e eventos após terminar load voltam normalmente
+	delete(c.loadingSessions, "sess-1")
+	c.emitEvent(Event{
+		Type:         "message_chunk",
+		SessionID:    "sess-1",
+		MessageChunk: &MessageChunk{Text: "novo turno"},
+	})
+	select {
+	case ev := <-ch:
+		if ev.MessageChunk == nil || ev.MessageChunk.Text != "novo turno" {
+			t.Fatalf("evento inesperado: %+v", ev)
+		}
+	default:
+		t.Fatalf("evento pós-load deveria ter sido entregue")
+	}
+}

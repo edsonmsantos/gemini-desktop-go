@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import { GeminiSparkle, FileIcon } from './icons'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ThinkingBlock } from './ThinkingBlock'
@@ -96,7 +96,7 @@ function friendlyError(raw: string): { title: string; hint?: string } {
   return { title: raw }
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = ({
+export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
   message,
   onRegenerate,
   onEdit,
@@ -117,7 +117,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const [isResolving, setIsResolving] = useState<boolean>(false)
 
   const isAssistant = message.role === 'assistant'
-  const sources = isAssistant ? extractSources(message.content) : []
+  const sources = useMemo(
+    () => (isAssistant ? extractSources(message.content) : []),
+    [isAssistant, message.content]
+  )
   const hasRedirects = Boolean(isAssistant && redirectUrls && redirectUrls.length > 0)
   const totalSourcesCount = sources.length + (redirectUrls?.length ?? 0)
 
@@ -195,25 +198,27 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     void openExternalURL(url)
   }
 
-  // Tratar mensagens com meta JSON
-  let toolCallData: ToolCall | null = null
-  let planData: Plan | null = null
-  let attachedFiles: string[] = []
-
-  if (message.meta) {
-    try {
-      const parsed = JSON.parse(message.meta)
-      if (message.role === 'tool_call') {
-        toolCallData = parsed as ToolCall
-      } else if (message.role === 'plan') {
-        planData = parsed as Plan
-      } else if (message.role === 'user' && Array.isArray(parsed)) {
-        attachedFiles = parsed as string[]
+  // Tratar mensagens com meta JSON (memoizado para não reparsear a cada render)
+  const { toolCallData, planData, attachedFiles } = useMemo(() => {
+    let tc: ToolCall | null = null
+    let plan: Plan | null = null
+    let files: string[] = []
+    if (message.meta) {
+      try {
+        const parsed = JSON.parse(message.meta)
+        if (message.role === 'tool_call') {
+          tc = parsed as ToolCall
+        } else if (message.role === 'plan') {
+          plan = parsed as Plan
+        } else if (message.role === 'user' && Array.isArray(parsed)) {
+          files = parsed as string[]
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
-  }
+    return { toolCallData: tc, planData: plan, attachedFiles: files }
+  }, [message.role, message.meta])
 
   if (isUser) {
     if (editing) {
@@ -644,7 +649,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       </div>
     </div>
   )
-}
+})
 
 const ActionButton: React.FC<{
   onClick: () => void

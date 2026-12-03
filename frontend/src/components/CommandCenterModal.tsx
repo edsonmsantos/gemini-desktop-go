@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { SearchIcon, CloseIcon, SpinnerIcon, PlusIcon, SettingsIcon, SunIcon, MoonIcon, ToolIcon, ZapIcon, GlobeIcon } from './icons'
-import { SearchResult } from '../types'
+import { SearchIcon, CloseIcon, SpinnerIcon, PlusIcon, SettingsIcon, SunIcon, MoonIcon, ToolIcon, ZapIcon, GlobeIcon, ClockIcon, SendIcon } from './icons'
+import { SearchResult, SettingsTab } from '../types'
 import { searchConversations } from '../api'
 
 interface CommandCenterModalProps {
@@ -8,7 +8,7 @@ interface CommandCenterModalProps {
   onClose: () => void
   onNewConversation: () => void
   onToggleTheme: () => void
-  onOpenSettings: (tab?: 'general' | 'mcp' | 'skills' | 'prompts' | 'browser') => void
+  onOpenSettings: (tab?: SettingsTab) => void
   onSelectConversation: (id: string) => void
   theme: 'dark' | 'light'
 }
@@ -142,6 +142,28 @@ export const CommandCenterModal: React.FC<CommandCenterModalProps> = ({
       onExecute: () => {
         onClose()
         onOpenSettings('browser')
+      }
+    },
+    {
+      id: 'cmd-schedules',
+      type: 'command',
+      title: 'Tarefas Agendadas (Automações)',
+      subtitle: 'Criar e gerenciar execuções recorrentes ou agendadas na bandeja',
+      icon: <ClockIcon size={16} color="var(--accent-blue)" />,
+      onExecute: () => {
+        onClose()
+        onOpenSettings('schedules')
+      }
+    },
+    {
+      id: 'cmd-telegram',
+      type: 'command',
+      title: 'Bot Telegram (Acesso Remoto)',
+      subtitle: 'Vincular celular e controlar o Gemini Desktop pelo Telegram',
+      icon: <SendIcon size={16} color="var(--accent-blue)" />,
+      onExecute: () => {
+        onClose()
+        onOpenSettings('telegram')
       }
     }
   ]

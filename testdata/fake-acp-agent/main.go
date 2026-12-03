@@ -91,12 +91,22 @@ func main() {
 		// Se recebemos a resposta de permissão enviada (id 999)
 		if req.ID != nil && *req.ID == 999 && req.Method == "" {
 			var res struct {
-				Allow    bool   `json:"allow"`
-				Outcome  string `json:"outcome"`
-				OptionID string `json:"optionId"`
+				Allow    bool            `json:"allow"`
+				OptionID string          `json:"optionId"`
+				Outcome  json.RawMessage `json:"outcome"`
 			}
 			_ = json.Unmarshal(req.Result, &res)
-			permRespCh <- res.OptionID
+			optID := res.OptionID
+			if optID == "" && len(res.Outcome) > 0 {
+				var nested struct {
+					Outcome  string `json:"outcome"`
+					OptionID string `json:"optionId"`
+				}
+				if err := json.Unmarshal(res.Outcome, &nested); err == nil && nested.OptionID != "" {
+					optID = nested.OptionID
+				}
+			}
+			permRespCh <- optID
 			continue
 		}
 

@@ -159,6 +159,12 @@ textarea, input {
   opacity: 1 !important;
 }
 
+/* Pula layout e pintura de mensagens fora da viewport em conversas longas */
+.chat-msg-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
 /* Linha de ações da resposta (Copiar/PDF/Fontes): revela no hover,
    exceto na última mensagem (inline opacity: 1) */
 .msg-action-row {

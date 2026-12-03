@@ -1,4 +1,4 @@
-import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, Conversation, DiagnosticsInfo, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, LicenseStatus, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, SearchResult, SkillsResponse, SourceResolution, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
+import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, Conversation, DiagnosticsInfo, ExecutionMode, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, LicenseStatus, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, ScheduledRun, ScheduledTask, SearchResult, SkillsResponse, SourceResolution, TelegramStatus, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
 
 declare module 'react' {
   // Permite custom properties (--var) em objetos de estilo
@@ -1111,6 +1111,191 @@ export async function saveWorkspaceInstructionFile(cwd: string, filename: string
     body: JSON.stringify({ cwd, filename, content }),
   })
   if (!res.ok) throw new Error(`Falha ao salvar arquivo de instruções (${res.status})`)
+  return res.json()
+}
+
+// ============================================================================
+// Tarefas Agendadas (Cron)
+// ============================================================================
+
+export async function fetchSchedules(): Promise<ScheduledTask[]> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules`)
+  if (!res.ok) throw new Error(`Falha ao carregar tarefas agendadas (${res.status})`)
+  return res.json()
+}
+
+export interface ScheduleInput {
+  name: string
+  prompt: string
+  cwd: string
+  modelId?: string
+  executionMode: ExecutionMode
+  scheduleExpr: string
+  reuseConversation: boolean
+  notifyTelegram: boolean
+  enabled?: boolean
+}
+
+export async function createSchedule(input: ScheduleInput): Promise<ScheduledTask> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao criar tarefa (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function updateSchedule(id: string, input: ScheduleInput): Promise<ScheduledTask> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao atualizar tarefa (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function toggleSchedule(id: string, enabled?: boolean): Promise<ScheduledTask> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules/${encodeURIComponent(id)}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao alternar tarefa (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function runScheduleNow(id: string): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules/${encodeURIComponent(id)}/run`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao executar tarefa (${res.status})`)
+  }
+}
+
+export async function deleteSchedule(id: string): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new Error(`Falha ao excluir tarefa (${res.status})`)
+}
+
+export async function fetchScheduleRuns(id: string): Promise<ScheduledRun[]> {
+  const res = await authFetch(`${getBaseURL()}/api/schedules/${encodeURIComponent(id)}/runs`)
+  if (!res.ok) throw new Error(`Falha ao carregar histórico (${res.status})`)
+  return res.json()
+}
+
+// ============================================================================
+// Bot Remoto (Telegram)
+// ============================================================================
+
+export async function fetchTelegramStatus(): Promise<TelegramStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/status`)
+  if (!res.ok) throw new Error(`Falha ao consultar bot Telegram (${res.status})`)
+  return res.json()
+}
+
+export async function updateTelegramConfig(payload: {
+  enabled?: boolean
+  botToken?: string
+  clearToken?: boolean
+  defaultCwd?: string
+  defaultExecutionMode?: ExecutionMode
+}): Promise<TelegramStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `Falha ao salvar configuração do bot (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function generateTelegramPairingCode(): Promise<{ code: string; expiresAt: number }> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/pairing-code`, {
+    method: 'POST',
+  })
+  if (!res.ok) throw new Error(`Falha ao gerar código de pareamento (${res.status})`)
+  return res.json()
+}
+
+export async function deleteTelegramChat(chatId: number): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/chats/${chatId}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new Error(`Falha ao revogar chat (${res.status})`)
+}
+
+export async function updateTelegramChat(
+  chatId: number,
+  payload: { defaultCwd?: string; executionMode?: ExecutionMode; modelId?: string },
+): Promise<TelegramStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/chats/${chatId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error || `Falha ao atualizar chat (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function testTelegramChat(chatId: number): Promise<{ ok: boolean }> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/chats/${chatId}/test`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error || `Falha ao enviar teste (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function cleanupTelegramAttachments(
+  all = false,
+): Promise<{ ok: boolean; removed: number; freedBytes: number }> {
+  const res = await authFetch(`${getBaseURL()}/api/telegram/attachments/cleanup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ all }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error || `Falha ao limpar anexos (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function exportConversationsBulk(): Promise<{
+  path: string
+  displayPath: string
+  count: number
+}> {
+  const res = await authFetch(`${getBaseURL()}/api/export/conversations`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '')
+    throw new Error(errText || `Falha ao exportar conversas (${res.status})`)
+  }
   return res.json()
 }
 

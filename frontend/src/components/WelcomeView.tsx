@@ -3,9 +3,8 @@ import { PromptBar } from './PromptBar'
 import { Model, ModesInfo } from '../types'
 
 interface WelcomeViewProps {
-  prompt: string
-  onChangePrompt: (val: string) => void
-  onSend: () => void
+  draftResetKey?: number
+  onSend: (text: string) => void
   isStreaming: boolean
   models: Model[]
   selectedModelId: string
@@ -24,9 +23,8 @@ interface WelcomeViewProps {
   authError?: string | null
 }
 
-export const WelcomeView: React.FC<WelcomeViewProps> = ({
-  prompt,
-  onChangePrompt,
+export const WelcomeView: React.FC<WelcomeViewProps> = React.memo(({
+  draftResetKey,
   onSend,
   isStreaming,
   models,
@@ -100,8 +98,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
 
         <div style={{ width: '100%' }}>
           <PromptBar
-            prompt={prompt}
-            onChangePrompt={onChangePrompt}
+            draftResetKey={draftResetKey}
             onSend={onSend}
             onCancel={onCancel}
             isStreaming={isStreaming}
@@ -124,4 +121,4 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
       </div>
     </div>
   )
-}
+})

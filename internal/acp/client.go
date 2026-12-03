@@ -129,11 +129,12 @@ type Client struct {
 
 	mu sync.Mutex
 
-	activePromptCh chan<- Event
-	sessionChans   map[string]chan<- Event
-	sessionQueues  map[string]*sessionQueue
-	errorEmitted   map[string]bool
-	promptMu       sync.Mutex
+	activePromptCh  chan<- Event
+	sessionChans    map[string]chan<- Event
+	sessionQueues   map[string]*sessionQueue
+	errorEmitted    map[string]bool
+	loadingSessions map[string]int
+	promptMu        sync.Mutex
 
 	pendingPerms map[string]pendingPermission // callID -> pendingPermission
 	permsMu      sync.Mutex
@@ -155,7 +156,10 @@ type Client struct {
 // agentBaseName normaliza o nome do executável para reconhecer o agente mesmo
 // quando o Windows entrega "agy.exe", "gemini.cmd" ou "GEMINI.EXE".
 func agentBaseName(binaryPath string) string {
-	base := strings.ToLower(filepath.Base(binaryPath))
+	base := strings.ToLower(strings.TrimSpace(binaryPath))
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
 	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
 		base = strings.TrimSuffix(base, ext)
 	}
@@ -376,12 +380,13 @@ func (c *Client) handleProcessExit(cmd *exec.Cmd) {
 // NewClient instancia o cliente e inicia o processo filho com pipes stdin/stdout e log em stderr
 func NewClient(cfg ClientConfig) (*Client, error) {
 	c := &Client{
-		cfg:           cfg,
-		sessionChans:  make(map[string]chan<- Event),
-		sessionQueues: make(map[string]*sessionQueue),
-		errorEmitted:  make(map[string]bool),
-		pendingPerms:  make(map[string]pendingPermission),
-		sessionCaps:   make(map[string]SessionCaps),
+		cfg:             cfg,
+		sessionChans:    make(map[string]chan<- Event),
+		sessionQueues:   make(map[string]*sessionQueue),
+		errorEmitted:    make(map[string]bool),
+		loadingSessions: make(map[string]int),
+		pendingPerms:    make(map[string]pendingPermission),
+		sessionCaps:     make(map[string]SessionCaps),
 	}
 
 	c.mu.Lock()
@@ -892,6 +897,11 @@ func (c *Client) emitEvent(ev Event) {
 	c.promptMu.Lock()
 	defer c.promptMu.Unlock()
 
+	// Replay histórico emitido durante session/load não deve entrar como turno novo.
+	if ev.Type != "error" && ev.SessionID != "" && c.loadingSessions[ev.SessionID] > 0 {
+		return
+	}
+
 	if ev.Type == "error" && ev.SessionID != "" {
 		if c.errorEmitted[ev.SessionID] {
 			return
@@ -1324,10 +1334,43 @@ func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 	return sessID, nil
 }
 
-// LoadSession retoma uma sessão anterior do agente via session/load
+// HasActivePrompt informa se existe um turno em execução para a sessão informada.
+func (c *Client) HasActivePrompt(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	c.promptMu.Lock()
+	defer c.promptMu.Unlock()
+	if c.sessionQueues != nil && c.sessionQueues[sessionID] != nil {
+		return true
+	}
+	return c.sessionChans != nil && c.sessionChans[sessionID] != nil
+}
+
+// LoadSession retoma uma sessão anterior do agente via session/load suprimindo replay de histórico.
 func (c *Client) LoadSession(ctx context.Context, sessionID string) error {
+	if c.HasActivePrompt(sessionID) {
+		return nil
+	}
 	if err := c.EnsureProcess(ctx); err != nil {
 		return err
+	}
+	if sessionID != "" {
+		c.promptMu.Lock()
+		if c.loadingSessions == nil {
+			c.loadingSessions = make(map[string]int)
+		}
+		c.loadingSessions[sessionID]++
+		c.promptMu.Unlock()
+		defer func() {
+			c.promptMu.Lock()
+			if c.loadingSessions[sessionID] <= 1 {
+				delete(c.loadingSessions, sessionID)
+			} else {
+				c.loadingSessions[sessionID]--
+			}
+			c.promptMu.Unlock()
+		}()
 	}
 	params := map[string]string{
 		"sessionId": sessionID,

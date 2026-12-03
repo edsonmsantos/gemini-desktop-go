@@ -40,6 +40,9 @@ Opções:
   -n, --notes <texto>      Notas da versão
   -c, --channel <canal>    Canal de distribuição: 'stable', 'dev' ou 'auto' (padrão: auto)
   --skip-build             Pula compilação e publica binários existentes em build/bin/
+  --skip-public            Não envia instalador/landing via SSH para public/ na VPS
+  --ssh-host <host>        Host SSH da VPS para atualizar public/ (padrão: VPS_SSH_HOST ou pnl-root)
+  --dest <diretorio>       Diretório do backend na VPS (padrão: /home/stivetec-gemini/htdocs/gemini.stivetec.com)
   --linux-only             Compila e publica apenas a versão Linux
   --windows-only           Compila e publica apenas a versão Windows
   -h, --help               Exibe esta mensagem de ajuda
@@ -58,6 +61,9 @@ NOTES="Release de produção"
 CHANNEL="auto"
 RESOLVE_IP="${GEMINI_DESKTOP_RESOLVE_IP:-}"
 SKIP_BUILD=0
+SKIP_PUBLIC=0
+SSH_HOST="${VPS_SSH_HOST:-pnl-root}"
+DEST_DIR="${VPS_DEST_DIR:-/home/stivetec-gemini/htdocs/gemini.stivetec.com}"
 TARGET_LINUX=1
 TARGET_WINDOWS=1
 
@@ -82,6 +88,13 @@ while [[ $# -gt 0 ]]; do
             [[ $# -lt 2 ]] && { error "--resolve-ip exige um IP (ex: 91.99.49.132)"; exit 1; }
             RESOLVE_IP="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
+        --skip-public) SKIP_PUBLIC=1; shift ;;
+        --ssh-host)
+            [[ $# -lt 2 ]] && { error "--ssh-host exige um argumento"; exit 1; }
+            SSH_HOST="$2"; shift 2 ;;
+        --dest)
+            [[ $# -lt 2 ]] && { error "--dest exige um argumento"; exit 1; }
+            DEST_DIR="$2"; shift 2 ;;
         --linux-only)
             TARGET_LINUX=1
             TARGET_WINDOWS=0
@@ -176,6 +189,12 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
         if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
             CC=x86_64-w64-mingw32-gcc "$WAILS_BIN" build -platform windows/amd64 -ldflags "-X geminidesktop-go/internal/updater.AppVersion=$VERSION"
             success "Windows binário compilado: build/bin/geminidesktop-go.exe"
+            if command -v makensis >/dev/null 2>&1 && [[ -x "$SCRIPT_DIR/build-windows-installer.sh" ]]; then
+                info "Gerando instalador NSIS (v$VERSION)..."
+                "$SCRIPT_DIR/build-windows-installer.sh" --version "$VERSION" --skip-build
+            else
+                warn "makensis não encontrado; instalador Windows (.exe Setup) não foi regerado."
+            fi
         else
             error "Compilador MinGW (x86_64-w64-mingw32-gcc) ausente no host para compilação Windows."
             exit 1
@@ -254,6 +273,79 @@ fi
 
 if [[ "$TARGET_WINDOWS" -eq 1 ]]; then
     publish_binary "windows" "amd64" "$REPO_ROOT/build/bin/geminidesktop-go.exe"
+fi
+
+# 6.5. Sincroniza arquivos públicos (install.sh, Setup NSIS e landing app.html) em 1 conexão SSH
+SETUP_NAME="GeminiDesktop-Setup-${VERSION}.exe"
+SETUP_FILE="$REPO_ROOT/build/bin/${SETUP_NAME}"
+LANDING_LOCAL="$REPO_ROOT/../site-geminidesktop/index.html"
+
+if [[ "$TARGET_WINDOWS" -eq 1 && -f "$LANDING_LOCAL" ]]; then
+    sed -i -E "s/GeminiDesktop-Setup(-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)?\.exe/${SETUP_NAME}/g" "$LANDING_LOCAL"
+fi
+
+if [[ "$SKIP_PUBLIC" -eq 0 && -n "$SSH_HOST" ]]; then
+    if [[ "$DEST_DIR" =~ \.\. || ! "$DEST_DIR" =~ ^/[a-zA-Z0-9._/-]+$ ]]; then
+        error "Caminho --dest inválido: '$DEST_DIR'"
+        exit 1
+    fi
+
+    PUB_STAGE="$(mktemp -d)"
+    chmod 755 "$PUB_STAGE"
+    trap 'rm -rf "$PUB_STAGE"' EXIT
+
+    STAGE_FILES=("install.sh")
+    cp "$REPO_ROOT/install.sh" "$PUB_STAGE/install.sh"
+    chmod 644 "$PUB_STAGE/install.sh"
+
+    HAS_SETUP=0
+    if [[ "$TARGET_WINDOWS" -eq 1 && -f "$SETUP_FILE" ]]; then
+        cp "$SETUP_FILE" "$PUB_STAGE/$SETUP_NAME"
+        chmod 644 "$PUB_STAGE/$SETUP_NAME"
+        STAGE_FILES+=("$SETUP_NAME")
+        HAS_SETUP=1
+    elif [[ "$TARGET_WINDOWS" -eq 1 ]]; then
+        warn "Instalador $SETUP_FILE não encontrado; mantendo o Setup atual na VPS."
+    fi
+
+    if [[ -f "$LANDING_LOCAL" ]]; then
+        cp "$LANDING_LOCAL" "$PUB_STAGE/app.html"
+        chmod 644 "$PUB_STAGE/app.html"
+        STAGE_FILES+=("app.html")
+    fi
+
+    REMOTE_PUB_SCRIPT=$(cat << REMOTE_PUB_EOF
+set -euo pipefail
+PUB="${DEST_DIR}/public"
+mkdir -p "\$PUB"
+tar xzf - --no-same-owner --no-same-permissions -C "\$PUB"
+chmod 755 "\$PUB"
+if [ "$HAS_SETUP" -eq 1 ]; then
+    ln -sfn "${SETUP_NAME}" "\$PUB/GeminiDesktop-Setup.exe"
+fi
+if [ "$TARGET_WINDOWS" -eq 1 ] && [ -f "\$PUB/app.html" ]; then
+    sed -i -E "s/GeminiDesktop-Setup(-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)?\.exe/${SETUP_NAME}/g" "\$PUB/app.html"
+fi
+OWNER=""
+if [[ "$DEST_DIR" =~ ^/home/([^/]+)/ ]]; then
+    OWNER="\${BASH_REMATCH[1]}"
+fi
+if [ -n "\$OWNER" ] && id "\$OWNER" >/dev/null 2>&1; then
+    chown "\$OWNER:\$OWNER" "\$PUB"
+    chown -h "\$OWNER:\$OWNER" "\$PUB/install.sh" 2>/dev/null || true
+    [ -f "\$PUB/app.html" ] && chown "\$OWNER:\$OWNER" "\$PUB/app.html" || true
+    if [ "$HAS_SETUP" -eq 1 ]; then
+        chown "\$OWNER:\$OWNER" "\$PUB/${SETUP_NAME}"
+        chown -h "\$OWNER:\$OWNER" "\$PUB/GeminiDesktop-Setup.exe"
+    fi
+fi
+REMOTE_PUB_EOF
+)
+    info "Atualizando public/ na VPS (${SSH_HOST}:${DEST_DIR}/public) em conexão única..."
+    tar czf - -C "$PUB_STAGE" "${STAGE_FILES[@]}" | ssh -o IPQoS=none "$SSH_HOST" "bash -c $(printf '%q' "$REMOTE_PUB_SCRIPT")"
+    rm -rf "$PUB_STAGE"
+    trap - EXIT
+    success "public/ atualizado (install.sh, landing app.html e instalador Windows)."
 fi
 
 # 7. Validação no Servidor (/api/latest)

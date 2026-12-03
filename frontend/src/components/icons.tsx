@@ -261,3 +261,10 @@ export const ClipboardIcon: React.FC<IconProps> = ({ size = 16, color = 'current
     <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
   </svg>
 )
+
+export const ClockIcon: React.FC<IconProps> = ({ size = 16, color = 'currentColor', className }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <polyline points="12 7 12 12 15.5 14" />
+  </svg>
+)

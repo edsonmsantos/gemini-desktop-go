@@ -90,6 +90,14 @@ func NewStore(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("falha na migration de prompts: %w", err)
 	}
+	if err := s.migrateSchedules(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("falha na migration de agendamentos: %w", err)
+	}
+	if err := s.migrateTelegram(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("falha na migration de telegram: %w", err)
+	}
 
 	return s, nil
 }

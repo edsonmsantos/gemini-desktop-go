@@ -147,7 +147,21 @@ export interface AgentInfo {
 }
 
 export interface WSEvent {
-  type: 'message_chunk' | 'thought_chunk' | 'tool_call' | 'plan' | 'permission_request' | 'turn_done' | 'error' | 'browser_approval_requested' | 'update_available' | 'update_status' | 'license_status'
+  type:
+    | 'message_chunk'
+    | 'thought_chunk'
+    | 'tool_call'
+    | 'plan'
+    | 'permission_request'
+    | 'turn_done'
+    | 'error'
+    | 'browser_approval_requested'
+    | 'update_available'
+    | 'update_status'
+    | 'license_status'
+    | 'conversations_updated'
+    | 'schedule_run_updated'
+    | 'telegram_status'
   sessionId?: string
   conversationId?: string
   messageChunk?: { text: string }
@@ -161,6 +175,9 @@ export interface WSEvent {
   update?: UpdateInfo
   status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
   license?: LicenseStatus
+  taskId?: string
+  run?: ScheduledRun
+  telegram?: TelegramStatus
 }
 
 export interface UpdateInfo {
@@ -336,6 +353,68 @@ export interface InstallPolicyResponse {
 export interface RemovePolicyResponse {
   ok: boolean
   target: string
+}
+
+export type SettingsTab = 'general' | 'mcp' | 'skills' | 'prompts' | 'schedules' | 'telegram' | 'browser' | 'developer'
+
+export interface ScheduledTask {
+  id: string
+  name: string
+  prompt: string
+  cwd: string
+  modelId?: string
+  executionMode: ExecutionMode
+  scheduleExpr: string
+  reuseConversation: boolean
+  notifyTelegram: boolean
+  enabled: boolean
+  nextRunAt: number
+  lastRunAt: number
+  lastStatus?: 'running' | 'success' | 'error' | ''
+  lastError?: string
+  lastConversationId?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ScheduledRun {
+  id: number
+  taskId: string
+  conversationId?: string
+  status: 'running' | 'success' | 'error'
+  summary?: string
+  error?: string
+  startedAt: number
+  finishedAt: number
+}
+
+export interface TelegramChat {
+  chatId: number
+  username?: string
+  firstName?: string
+  activeConversationId?: string
+  defaultCwd?: string
+  executionMode: ExecutionMode
+  modelId?: string
+  pairedAt: number
+  lastMessageAt: number
+}
+
+export interface TelegramStatus {
+  enabled: boolean
+  connected: boolean
+  botUsername?: string
+  botName?: string
+  hasToken: boolean
+  tokenPreview?: string
+  defaultCwd?: string
+  defaultExecutionMode: ExecutionMode
+  pairingCode?: string
+  pairingExpiresAt?: number
+  lastError?: string
+  attachmentsCount?: number
+  attachmentsBytes?: number
+  chats: TelegramChat[]
 }
 
 

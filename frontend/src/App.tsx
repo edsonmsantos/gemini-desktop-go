@@ -51,6 +51,7 @@ import {
   PermissionRequest,
   Plan,
   LicenseStatus,
+  SettingsTab,
   ToolCall,
   UpdateInfo,
   Workspace,
@@ -89,7 +90,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
   // Mensagens, Arquivos e Streaming
   const [messages, setMessages] = useState<Message[]>([])
-  const [prompt, setPrompt] = useState<string>('')
+  const [draftResetKey, setDraftResetKey] = useState<number>(0)
   const [attachedFiles, setAttachedFiles] = useState<string[]>([])
   const [isStreaming, setIsStreaming] = useState<boolean>(false)
   const [streamingText, setStreamingText] = useState<string>('')
@@ -100,7 +101,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
   // Modais de UI
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false)
-  const [settingsTab, setSettingsTab] = useState<'general' | 'mcp' | 'skills' | 'prompts' | 'browser'>('general')
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
   const [isNewConvModalOpen, setIsNewConvModalOpen] = useState<boolean>(false)
   const [isCommandCenterOpen, setIsCommandCenterOpen] = useState<boolean>(false)
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false)
@@ -153,6 +154,19 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   streamingTextRef.current = streamingText
   const streamingThoughtRef = useRef<string>('')
   streamingThoughtRef.current = streamingThought
+  const pendingStreamTextRef = useRef<string>('')
+  const pendingStreamThoughtRef = useRef<string>('')
+  const streamFlushRafRef = useRef<number | null>(null)
+  const attachedFilesRef = useRef<string[]>([])
+  attachedFilesRef.current = attachedFiles
+  const isStreamingRef = useRef<boolean>(false)
+  isStreamingRef.current = isStreaming
+  const selectedCwdRef = useRef<string>('')
+  selectedCwdRef.current = selectedCwd
+  const selectedModelIdRef = useRef<string>('')
+  selectedModelIdRef.current = selectedModelId
+  const selectedModeIdRef = useRef<string>('')
+  selectedModeIdRef.current = selectedModeId
 
   // Sincronizar tema no HTML e no localStorage
   useEffect(() => {
@@ -407,6 +421,15 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       return
     }
 
+    if (event.type === 'conversations_updated' || event.type === 'schedule_run_updated') {
+      void fetchConversations().then(setConversations).catch(() => {})
+      return
+    }
+
+    if (event.type === 'telegram_status') {
+      return
+    }
+
     if (event.type === 'browser_approval_requested') {
       void fetchBrowserApprovals().then((list) => {
         setBrowserApprovals(list)
@@ -436,7 +459,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     }
 
     // 2. Filtrar por conversa ou sessão se especificado para a UI ativa
-    if (event.conversationId && activeConvIdRef.current && event.conversationId !== activeConvIdRef.current) {
+    if (event.conversationId && event.conversationId !== activeConvIdRef.current) {
       return
     }
     if (event.sessionId && activeSessIdRef.current && event.sessionId !== activeSessIdRef.current) {
@@ -446,13 +469,35 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     switch (event.type) {
       case 'message_chunk':
         if (event.messageChunk?.text) {
-          setStreamingText((prev) => prev + event.messageChunk!.text)
+          pendingStreamTextRef.current += event.messageChunk.text
+          if (streamFlushRafRef.current === null) {
+            streamFlushRafRef.current = requestAnimationFrame(() => {
+              streamFlushRafRef.current = null
+              const tDelta = pendingStreamTextRef.current
+              const thDelta = pendingStreamThoughtRef.current
+              pendingStreamTextRef.current = ''
+              pendingStreamThoughtRef.current = ''
+              if (tDelta) setStreamingText((prev) => prev + tDelta)
+              if (thDelta) setStreamingThought((prev) => prev + thDelta)
+            })
+          }
         }
         break
 
       case 'thought_chunk':
         if (event.thoughtChunk?.text) {
-          setStreamingThought((prev) => prev + event.thoughtChunk!.text)
+          pendingStreamThoughtRef.current += event.thoughtChunk.text
+          if (streamFlushRafRef.current === null) {
+            streamFlushRafRef.current = requestAnimationFrame(() => {
+              streamFlushRafRef.current = null
+              const tDelta = pendingStreamTextRef.current
+              const thDelta = pendingStreamThoughtRef.current
+              pendingStreamTextRef.current = ''
+              pendingStreamThoughtRef.current = ''
+              if (tDelta) setStreamingText((prev) => prev + tDelta)
+              if (thDelta) setStreamingThought((prev) => prev + thDelta)
+            })
+          }
         }
         break
 
@@ -485,8 +530,14 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
       case 'turn_done':
       case 'error': {
-        const textToConsolidate = streamingTextRef.current
-        const thoughtToConsolidate = streamingThoughtRef.current
+        if (streamFlushRafRef.current !== null) {
+          cancelAnimationFrame(streamFlushRafRef.current)
+          streamFlushRafRef.current = null
+        }
+        const textToConsolidate = streamingTextRef.current + pendingStreamTextRef.current
+        const thoughtToConsolidate = streamingThoughtRef.current + pendingStreamThoughtRef.current
+        pendingStreamTextRef.current = ''
+        pendingStreamThoughtRef.current = ''
 
         if (thoughtToConsolidate) {
           setMessages((prev) => [
@@ -551,7 +602,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   }, [])
 
   // Manipular adição e remoção de arquivos anexados (máximo 10)
-  const handleAddFiles = (newFiles: string[]) => {
+  const handleAddFiles = useCallback((newFiles: string[]) => {
     setAttachedFiles((prev) => {
       const combined = [...prev]
       for (const f of newFiles) {
@@ -561,22 +612,23 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       }
       return combined
     })
-  }
+  }, [])
 
-  const handleRemoveFile = (index: number) => {
+  const handleRemoveFile = useCallback((index: number) => {
     setAttachedFiles((prev) => prev.filter((_, i) => i !== index))
-  }
+  }, [])
 
   // Regenerar o último turno: trunca o histórico e reenvia o último prompt
-  const handleRegenerate = async () => {
-    if (!activeConversationId || isStreaming) return
+  const handleRegenerate = useCallback(async () => {
+    const convId = activeConvIdRef.current
+    if (!convId || isStreamingRef.current) return
     if (agentLocked) {
       setAgentAuthError('Faça login para regenerar respostas do agente.')
       return
     }
     try {
-      await regenerateConversation(activeConversationId)
-      const res = await fetchConversation(activeConversationId)
+      await regenerateConversation(convId)
+      const res = await fetchConversation(convId)
       setMessages(res.messages || [])
       setIsStreaming(true)
       setStreamingText('')
@@ -584,22 +636,23 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setActiveToolCalls([])
       setPendingPermission(null)
       setActivePlan(null)
-      setProcessingConversationIds((prev) => new Set(prev).add(activeConversationId))
+      setProcessingConversationIds((prev) => new Set(prev).add(convId))
     } catch {
       // Falha silenciosa: histórico permanece intacto
     }
-  }
+  }, [agentLocked])
 
   // Editar o último prompt do usuário: trunca e reenvia com o novo texto
-  const handleEditMessage = async (newText: string) => {
-    if (!activeConversationId || isStreaming || !newText.trim()) return
+  const handleEditMessage = useCallback(async (newText: string) => {
+    const convId = activeConvIdRef.current
+    if (!convId || isStreamingRef.current || !newText.trim()) return
     if (agentLocked) {
       setAgentAuthError('Faça login para enviar mensagens ao agente.')
       return
     }
     try {
-      await regenerateConversation(activeConversationId, newText.trim())
-      const res = await fetchConversation(activeConversationId)
+      await regenerateConversation(convId, newText.trim())
+      const res = await fetchConversation(convId)
       setMessages(res.messages || [])
       setIsStreaming(true)
       setStreamingText('')
@@ -607,11 +660,11 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setActiveToolCalls([])
       setPendingPermission(null)
       setActivePlan(null)
-      setProcessingConversationIds((prev) => new Set(prev).add(activeConversationId))
+      setProcessingConversationIds((prev) => new Set(prev).add(convId))
     } catch {
       // Falha silenciosa: histórico permanece intacto
     }
-  }
+  }, [agentLocked])
 
   // Carregar capacidades de uma conversa (modes, tier, configOptions)
   const loadCapabilitiesForConv = useCallback(async (convId: string, fallbackModeId?: string) => {
@@ -693,7 +746,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setPendingPermission(null)
       setActivePlan(null)
       setIsStreaming(false)
-      setPrompt('')
+      setDraftResetKey((k) => k + 1)
       setAttachedFiles([])
       fetchConversations().then(setConversations).catch(() => {})
       loadCapabilitiesForConv(newConv.id, newConv.modeId)
@@ -728,7 +781,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         setActiveModes(null)
         setSelectedModeId('')
         setMessages([])
-        setPrompt('')
+        setDraftResetKey((k) => k + 1)
         setAttachedFiles([])
       }
     } catch {
@@ -753,49 +806,50 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   }
 
   // Alterar modelo
-  const handleSelectModel = async (modelId: string) => {
+  const handleSelectModel = useCallback(async (modelId: string) => {
     setSelectedModelId(modelId)
-    if (activeConversationId) {
+    const convId = activeConvIdRef.current
+    if (convId) {
       try {
-        await patchConversation(activeConversationId, { modelId })
+        await patchConversation(convId, { modelId })
       } catch {
         // ignore
       }
     }
-  }
+  }, [])
 
   // Alterar modo de operação
-  const handleSelectMode = async (modeId: string) => {
+  const handleSelectMode = useCallback(async (modeId: string) => {
     setSelectedModeId(modeId)
-    if (activeConversationId) {
+    const convId = activeConvIdRef.current
+    if (convId) {
       try {
-        await setConversationMode(activeConversationId, modeId)
+        await setConversationMode(convId, modeId)
         setActiveModes((prev) => prev ? { ...prev, currentModeId: modeId, current: modeId } : null)
       } catch {
         // ignore
       }
     }
-  }
+  }, [])
 
   // Enviar prompt
-  const handleSendPrompt = async () => {
-    const text = prompt.trim()
-    const filesToSend = [...attachedFiles]
+  const handleSendPrompt = useCallback(async (rawText: string) => {
+    const text = rawText.trim()
+    const filesToSend = [...attachedFilesRef.current]
     if (!text && filesToSend.length === 0) return
-    if (isStreaming) return
+    if (isStreamingRef.current) return
     if (agentLocked) {
       setAgentAuthError('Faça login para enviar mensagens ao agente.')
       return
     }
 
-    setPrompt('')
     setAttachedFiles([])
-    let convId = activeConversationId
+    let convId = activeConvIdRef.current
 
     try {
       // Se não houver conversa ativa, cria uma nova
       if (!convId) {
-        const newConv = await createConversation(selectedCwd || undefined, selectedModelId, selectedModeId || undefined)
+        const newConv = await createConversation(selectedCwdRef.current || undefined, selectedModelIdRef.current, selectedModeIdRef.current || undefined)
         convId = newConv.id
         setActiveConversationId(newConv.id)
         setActiveSessionId(newConv.sessionId)
@@ -820,7 +874,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       const userMsg: Message = {
         id: makeTempId(),
         conversationId: convId,
-        seq: messages.length + 1,
+        seq: Date.now(),
         role: 'user',
         content: text || 'Arquivo(s) anexado(s)',
         meta: metaJSON,
@@ -862,35 +916,36 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         }
       ])
     }
-  }
+  }, [agentLocked, loadAgentAuth, loadCapabilitiesForConv])
 
   // Cancelar turno
-  const handleCancelTurn = async () => {
+  const handleCancelTurn = useCallback(async () => {
     try {
-      await cancelTurn(activeSessionId)
+      await cancelTurn(activeSessIdRef.current)
       setIsStreaming(false)
-      if (activeConversationId) {
+      const convId = activeConvIdRef.current
+      if (convId) {
         setProcessingConversationIds((prev) => {
-          if (!prev.has(activeConversationId)) return prev
+          if (!prev.has(convId)) return prev
           const next = new Set(prev)
-          next.delete(activeConversationId)
+          next.delete(convId)
           return next
         })
       }
     } catch {
       // ignore
     }
-  }
+  }, [])
 
   // Responder pedido de permissão
-  const handleRespondPermission = async (callId: string, allow: boolean) => {
+  const handleRespondPermission = useCallback(async (callId: string, allow: boolean) => {
     try {
       await respondPermission(callId, allow)
       setPendingPermission(null)
     } catch {
       // ignore
     }
-  }
+  }, [])
 
   // Negar pedido de permissão e responder com feedback em texto
   const handleRejectWithFeedback = async (callId: string, feedback: string) => {
@@ -905,7 +960,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     }
   }
 
-  const handleOpenSettings = (tab?: 'general' | 'mcp' | 'skills' | 'prompts' | 'browser') => {
+  const handleOpenSettings = (tab?: SettingsTab) => {
     setSettingsTab(tab || 'general')
     setIsSettingsOpen(true)
   }
@@ -975,8 +1030,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       <main style={{ flex: 1, height: '100vh', display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {isWelcome ? (
           <WelcomeView
-            prompt={prompt}
-            onChangePrompt={setPrompt}
+            draftResetKey={draftResetKey}
             onSend={handleSendPrompt}
             onCancel={handleCancelTurn}
             isStreaming={isStreaming}
@@ -1004,8 +1058,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
             pendingPermission={pendingPermission}
             activePlan={activePlan}
             isStreaming={isStreaming}
-            prompt={prompt}
-            onChangePrompt={setPrompt}
+            draftResetKey={draftResetKey}
             onSend={handleSendPrompt}
             onCancel={handleCancelTurn}
             onRespondPermission={handleRespondPermission}
@@ -1049,6 +1102,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         onToggleTheme={toggleTheme}
         initialTab={settingsTab}
         cwd={currentCwd}
+        onSelectConversation={handleSelectConversation}
       />
 
       {/* Modal Central Rico de Permissão */}

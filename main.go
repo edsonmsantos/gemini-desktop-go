@@ -19,6 +19,7 @@ import (
 	"geminidesktop-go/internal/license"
 	"geminidesktop-go/internal/logger"
 	"geminidesktop-go/internal/mcpserver"
+	"geminidesktop-go/internal/mcptelegram"
 	"geminidesktop-go/internal/server"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/updater"
@@ -30,9 +31,13 @@ func init() {
 }
 
 func main() {
-	// Subcomando MCP stdio: expõe o browser-bridge ao agy sem abrir a UI.
+	// Subcomando MCP stdio: expõe o browser-bridge ou Telegram ao agy sem abrir a UI.
 	if len(os.Args) > 1 && os.Args[1] == "mcp-bridge" {
 		mcpserver.Run(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp-telegram" {
+		mcptelegram.Run(updater.AppVersion)
 		return
 	}
 
@@ -128,6 +133,10 @@ func main() {
 	// G1: Gera token efêmero de sessão também no modo serve (evita API aberta sem autenticação)
 	sessionToken := server.GenerateSessionToken()
 	srv.SetSessionToken(sessionToken)
+	if err := srv.WriteRuntimeInfo(); err != nil {
+		log.Printf("[runtime] aviso ao gravar runtime.json: %v", err)
+	}
+	defer srv.RemoveRuntimeInfo()
 	if home, err := os.UserHomeDir(); err == nil {
 		srv.SetScreenshotsBaseDir(filepath.Join(home, ".geminidesktop", "screenshots"))
 		srv.SetUserSkillsDir(filepath.Join(home, ".agents", "skills"))

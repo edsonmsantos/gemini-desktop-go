@@ -272,12 +272,21 @@ trap cleanup_remote EXIT
 # 1. Extração segura na pasta de staging remoto
 tar xzf - -C "\$NEW"
 
-# 2. Preserva banco data/ e config.php se já existiam na produção
+# 2. Preserva banco data/, config.php e arquivos extras de public/ (app.html, .well-known, Setup.exe)
 if [ -d "\$DEST/data" ]; then
     cp -a "\$DEST/data" "\$NEW/data"
 fi
 if [ -f "\$DEST/config.php" ]; then
     cp -a "\$DEST/config.php" "\$NEW/config.php"
+fi
+if [ -d "\$DEST/public" ]; then
+    for item in "\$DEST/public/"* "\$DEST/public/".[!.]*; do
+        [ -e "\$item" ] || [ -L "\$item" ] || continue
+        b="\$(basename "\$item")"
+        if [ ! -e "\$NEW/public/\$b" ]; then
+            cp -a "\$item" "\$NEW/public/\$b"
+        fi
+    done
 fi
 
 # 3. Swap atômico de diretórios

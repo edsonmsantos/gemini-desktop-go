@@ -18,9 +18,8 @@ interface ChatViewProps {
   pendingPermission: PermissionRequest | null
   activePlan: Plan | null
   isStreaming: boolean
-  prompt: string
-  onChangePrompt: (val: string) => void
-  onSend: () => void
+  draftResetKey?: number
+  onSend: (text: string) => void
   onCancel: () => void
   onRespondPermission: (callId: string, allow: boolean) => void
   models: Model[]
@@ -61,6 +60,118 @@ const WorkingIndicator: React.FC = () => {
   )
 }
 
+const INITIAL_VISIBLE_MESSAGES = 80
+const VISIBLE_MESSAGES_STEP = 80
+
+interface MessageHistoryListProps {
+  visibleMessages: Message[]
+  hiddenCount: number
+  onLoadMore: () => void
+  onShowAll: () => void
+  onRespondPermission: (callId: string, allow: boolean) => void
+  onRegenerate?: () => void
+  onEditMessage?: (newText: string) => void
+  isStreaming: boolean
+  conversationTitle?: string
+  redirectUrls: string[]
+  cwd?: string
+}
+
+const MessageHistoryList: React.FC<MessageHistoryListProps> = React.memo(({
+  visibleMessages,
+  hiddenCount,
+  onLoadMore,
+  onShowAll,
+  onRespondPermission,
+  onRegenerate,
+  onEditMessage,
+  isStreaming,
+  conversationTitle,
+  redirectUrls,
+  cwd
+}) => {
+  const { lastUserIdx, lastAssistantOrErrIdx } = useMemo(() => {
+    let uIdx = -1
+    let aIdx = -1
+    for (let i = visibleMessages.length - 1; i >= 0; i--) {
+      if (uIdx === -1 && visibleMessages[i].role === 'user') uIdx = i
+      if (aIdx === -1 && (visibleMessages[i].role === 'assistant' || visibleMessages[i].role === 'error')) {
+        aIdx = i
+      }
+      if (uIdx !== -1 && aIdx !== -1) break
+    }
+    return { lastUserIdx: uIdx, lastAssistantOrErrIdx: aIdx }
+  }, [visibleMessages])
+
+  const stableRegen = !isStreaming ? onRegenerate : undefined
+  const stableEdit = !isStreaming ? onEditMessage : undefined
+
+  return (
+    <>
+      {hiddenCount > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            margin: '4px 0 16px 0',
+            flexWrap: 'wrap'
+          }}
+        >
+          <button
+            type="button"
+            onClick={onLoadMore}
+            style={{
+              padding: '6px 14px',
+              borderRadius: 14,
+              backgroundColor: 'var(--bg-pill)',
+              border: '1px solid var(--border-card)',
+              color: 'var(--text-secondary)',
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: 'pointer'
+            }}
+          >
+            ↑ Carregar +{Math.min(VISIBLE_MESSAGES_STEP, hiddenCount)} mensagens anteriores ({hiddenCount} ocultas)
+          </button>
+          <button
+            type="button"
+            onClick={onShowAll}
+            style={{
+              padding: '6px 12px',
+              borderRadius: 14,
+              backgroundColor: 'transparent',
+              border: '1px solid var(--border-subtle)',
+              color: 'var(--text-muted)',
+              fontSize: 12,
+              cursor: 'pointer'
+            }}
+          >
+            Mostrar tudo
+          </button>
+        </div>
+      )}
+
+      {visibleMessages.map((msg, idx) => (
+        <div key={msg.id || `${msg.role}-${msg.seq}`} className="chat-msg-item">
+          <MessageBubble
+            message={msg}
+            onRespondPermission={onRespondPermission}
+            onRegenerate={stableRegen}
+            onEdit={stableEdit}
+            showRegenerate={idx === lastAssistantOrErrIdx}
+            showEdit={idx === lastUserIdx}
+            conversationTitle={conversationTitle}
+            redirectUrls={redirectUrls}
+            cwd={cwd}
+          />
+        </div>
+      ))}
+    </>
+  )
+})
+
 export const ChatView: React.FC<ChatViewProps> = ({
   messages,
   streamingText,
@@ -69,8 +180,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   pendingPermission,
   activePlan,
   isStreaming,
-  prompt,
-  onChangePrompt,
+  draftResetKey,
   onSend,
   onCancel,
   onRespondPermission,
@@ -93,18 +203,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   loginPending,
   authError
 }) => {
-  // Índices das mensagens-alvo das ações: último prompt do usuário e última resposta/erro do assistente
-  let lastUserIdx = -1
-  let lastAssistantOrErrIdx = -1
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (lastUserIdx === -1 && messages[i].role === 'user') lastUserIdx = i
-    if (lastAssistantOrErrIdx === -1 && (messages[i].role === 'assistant' || messages[i].role === 'error')) {
-      lastAssistantOrErrIdx = i
-    }
-    if (lastUserIdx !== -1 && lastAssistantOrErrIdx !== -1) break
-  }
+  const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_MESSAGES)
+  const isNearBottomRef = useRef<boolean>(true)
 
-  // Coleta URLs grounding-api-redirect dos tool calls
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_MESSAGES)
+    isNearBottomRef.current = true
+  }, [conversationId])
+
+  const { visibleMessages, hiddenCount } = useMemo(() => {
+    if (messages.length <= visibleCount) {
+      return { visibleMessages: messages, hiddenCount: 0 }
+    }
+    const start = messages.length - visibleCount
+    return {
+      visibleMessages: messages.slice(start),
+      hiddenCount: start
+    }
+  }, [messages, visibleCount])
+
+  // Coleta URLs grounding-api-redirect dos tool calls (memoizado; array vazio estável)
   const redirectUrls = useMemo(() => {
     const urls: string[] = []
     const seen = new Set<string>()
@@ -271,13 +389,57 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [artifactMenu])
   const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollRafRef = useRef<number | null>(null)
 
-  // Scroll automático para a última mensagem
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+    isNearBottomRef.current = dist < 140
+  }, [])
+
+  const expandMessagesAnchored = useCallback((nextCount: number) => {
+    const el = scrollRef.current
+    const prevHeight = el ? el.scrollHeight : 0
+    const prevTop = el ? el.scrollTop : 0
+    setVisibleCount(nextCount)
+    requestAnimationFrame(() => {
+      if (el) {
+        const delta = el.scrollHeight - prevHeight
+        if (delta > 0) {
+          el.scrollTop = prevTop + delta
+        }
+      }
+    })
+  }, [])
+
+  const handleLoadMore = useCallback(() => {
+    expandMessagesAnchored(visibleCount + VISIBLE_MESSAGES_STEP)
+  }, [expandMessagesAnchored, visibleCount])
+
+  const handleShowAll = useCallback(() => {
+    expandMessagesAnchored(messages.length)
+  }, [expandMessagesAnchored, messages.length])
+
+  // Scroll automático em lote via rAF apenas quando o usuário está próximo ao rodapé
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-    }
+    if (!isNearBottomRef.current) return
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      if (scrollRef.current && isNearBottomRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
   }, [messages, streamingText, streamingThought, activeToolCalls, pendingPermission, activePlan])
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+      }
+    }
+  }, [])
 
   return (
     <div
@@ -428,6 +590,7 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
       {/* Área de rolagem das mensagens */}
       <div
         ref={scrollRef}
+        onScroll={handleScroll}
         style={{
           flex: 1,
           overflowY: 'auto',
@@ -442,20 +605,19 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
         {/* TodoPanel minimalista fixo no topo da área de mensagens */}
         {activePlan && <TodoPanel plan={activePlan} isStreaming={isStreaming} />}
 
-        {messages.map((msg, idx) => (
-          <MessageBubble
-            key={msg.id || `${msg.role}-${msg.seq}`}
-            message={msg}
-            onRespondPermission={onRespondPermission}
-            onRegenerate={!isStreaming && onRegenerate ? onRegenerate : undefined}
-            onEdit={!isStreaming && onEditMessage ? onEditMessage : undefined}
-            showRegenerate={idx === lastAssistantOrErrIdx}
-            showEdit={idx === lastUserIdx}
-            conversationTitle={conversationTitle}
-            redirectUrls={redirectUrls}
-            cwd={cwd}
-          />
-        ))}
+        <MessageHistoryList
+          visibleMessages={visibleMessages}
+          hiddenCount={hiddenCount}
+          onLoadMore={handleLoadMore}
+          onShowAll={handleShowAll}
+          onRespondPermission={onRespondPermission}
+          onRegenerate={onRegenerate}
+          onEditMessage={onEditMessage}
+          isStreaming={isStreaming}
+          conversationTitle={conversationTitle}
+          redirectUrls={redirectUrls}
+          cwd={cwd}
+        />
 
         {/* Indicador de trabalho: enquanto o agente não produziu nada visível */}
         {isStreaming && !streamingText && !streamingThought && activeToolCalls.length === 0 && !activePlan && (
@@ -519,8 +681,7 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
       >
         <div style={{ width: '100%', maxWidth: 840, pointerEvents: 'auto' }}>
           <PromptBar
-            prompt={prompt}
-            onChangePrompt={onChangePrompt}
+            draftResetKey={draftResetKey}
             onSend={onSend}
             onCancel={onCancel}
             isStreaming={isStreaming}
