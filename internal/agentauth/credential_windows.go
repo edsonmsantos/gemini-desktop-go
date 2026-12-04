@@ -3,8 +3,6 @@
 package agentauth
 
 import (
-	"encoding/json"
-	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -61,14 +59,9 @@ func readCredential(target string) (account string, ok bool, supported bool) {
 	}
 
 	blob := unsafe.Slice((*byte)(unsafe.Pointer(cred.CredentialBlob)), cred.CredentialBlobSize)
-	var parsed struct {
-		Email      string `json:"id_token_email"`
-		IDToken    string `json:"id_token"`
-		AuthMethod string `json:"auth_method"`
-	}
 	// O blob pode conter apenas o token; a existência já é o sinal de login.
-	_ = json.Unmarshal(blob, &parsed)
-	return strings.TrimSpace(parsed.Email), true, true
+	_, email, _ := parseCredentialBlob(blob)
+	return email, true, true
 }
 
 // ReadIDToken devolve o ID token do Google presente no blob da credencial,
@@ -96,17 +89,9 @@ func ReadIDToken(target string) (idToken string, email string, ok bool) {
 	}
 
 	blob := unsafe.Slice((*byte)(unsafe.Pointer(cred.CredentialBlob)), cred.CredentialBlobSize)
-	var parsed struct {
-		Email   string `json:"id_token_email"`
-		IDToken string `json:"id_token"`
+	idToken, email, ok = parseCredentialBlob(blob)
+	if !ok || idToken == "" {
+		return "", email, false
 	}
-	if err := json.Unmarshal(blob, &parsed); err != nil {
-		return "", "", false
-	}
-
-	idToken = strings.TrimSpace(parsed.IDToken)
-	if idToken == "" {
-		return "", strings.TrimSpace(parsed.Email), false
-	}
-	return idToken, strings.TrimSpace(parsed.Email), true
+	return idToken, email, true
 }

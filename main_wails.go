@@ -408,7 +408,10 @@ func (a *App) startup(ctx context.Context) {
 
 	// Verificação de licença da conta Google.
 	if cfg.LicenseRequired() {
-		a.licenseVerifier = license.New(license.Options{BaseURL: cfg.GetLicenseBaseURL()})
+		a.licenseVerifier = license.New(license.Options{
+			BaseURL:  cfg.GetLicenseBaseURL(),
+			Identity: license.IdentityForBinary(cfg.Agent.Command),
+		})
 		a.server.SetLicenseVerifier(a.licenseVerifier)
 	}
 
@@ -551,10 +554,15 @@ func (a *App) startup(ctx context.Context) {
 		}
 		if a.licenseVerifier != nil {
 			verifyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			a.licenseVerifier.Verify(verifyCtx)
+			state := a.licenseVerifier.Verify(verifyCtx)
 			cancel()
+			if state.Blocked() {
+				log.Printf("[license] acesso bloqueado: %s (%s) %s", state.Reason, state.Email, state.Error)
+			} else if state.Licensed {
+				log.Printf("[license] licença ativa (%s) para %s via %s", state.Plan, state.Email, state.Source)
+			}
 			if a.server != nil {
-				a.server.BroadcastLicenseStatus(a.licenseVerifier.Last())
+				a.server.BroadcastLicenseStatus(state)
 			}
 		}
 	}()

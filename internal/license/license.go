@@ -31,24 +31,28 @@ const notConfiguredKey = "PLACEHOLDER_NAO_CONFIGURADA"
 
 // Motivos devolvidos à UI quando o acesso não é permitido.
 const (
-	ReasonNotLicensed   = "not_licensed"
-	ReasonSuspended     = "suspended"
-	ReasonExpired       = "expired"
-	ReasonNoIdentity    = "no_identity"
-	ReasonOffline       = "offline"
-	ReasonNotConfigured = "not_configured"
+	ReasonNotLicensed        = "not_licensed"
+	ReasonSuspended          = "suspended"
+	ReasonExpired            = "expired"
+	ReasonDeviceLimitReached = "device_limit_reached"
+	ReasonNoIdentity         = "no_identity"
+	ReasonOffline            = "offline"
+	ReasonNotConfigured      = "not_configured"
 )
 
 // State é o estado de licença exposto à UI.
 type State struct {
 	// Determined indica se a verificação pôde ser concluída. Quando false a UI
 	// não deve bloquear (builds sem backend de licença configurado).
-	Determined bool   `json:"determined"`
-	Licensed   bool   `json:"licensed"`
-	Reason     string `json:"reason,omitempty"`
-	Email      string `json:"email,omitempty"`
-	Plan       string `json:"plan,omitempty"`
-	ExpiresAt  string `json:"expiresAt,omitempty"`
+	Determined  bool   `json:"determined"`
+	Licensed    bool   `json:"licensed"`
+	Reason      string `json:"reason,omitempty"`
+	Email       string `json:"email,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+	MaxDevices  int    `json:"maxDevices,omitempty"`
+	DevicesUsed int    `json:"devicesUsed,omitempty"`
+	DeviceName  string `json:"deviceName,omitempty"`
 	// ValidUntil é até quando o recibo em cache dispensa validação online.
 	ValidUntil string    `json:"validUntil,omitempty"`
 	Source     string    `json:"source,omitempty"`
@@ -78,6 +82,9 @@ type Options struct {
 	Now func() time.Time
 	// HTTPClient permite substituir o cliente em testes.
 	HTTPClient *http.Client
+	// DeviceID e DeviceName identificam o dispositivo atual (vazio usa o hardware local).
+	DeviceID   string
+	DeviceName string
 }
 
 // Verifier executa a verificação e mantém o último estado conhecido.
@@ -104,6 +111,13 @@ func New(opts Options) *Verifier {
 	}
 	if opts.PublicKeyBase64 == notConfiguredKey {
 		opts.PublicKeyBase64 = ""
+	}
+	if strings.TrimSpace(opts.DeviceID) == "" {
+		defID, defName := DefaultDevice()
+		opts.DeviceID = defID
+		if strings.TrimSpace(opts.DeviceName) == "" {
+			opts.DeviceName = defName
+		}
 	}
 	return &Verifier{opts: opts}
 }
@@ -139,61 +153,39 @@ func (v *Verifier) Verify(ctx context.Context) State {
 
 	cachePath := v.resolvedCachePath()
 	cached, hasCache := loadCache(cachePath)
+	cacheUsable := hasCache && cacheValid(cached, now) && cacheMatchesDevice(cached, v.opts.DeviceID)
 
 	email, ok := v.opts.Identity()
 	email = strings.ToLower(strings.TrimSpace(email))
 	if !ok || email == "" {
-		// Sem conta identificada: se o recibo assinado ainda cobre a janela
-		// offline, mantém o acesso.
-		if hasCache && cacheValid(cached, now) {
-			return v.store(State{
-				Determined: true,
-				Licensed:   true,
-				Email:      cached.Email,
-				Plan:       cached.Plan,
-				ExpiresAt:  cached.ExpiresAt,
-				ValidUntil: cached.ValidUntil,
-				Source:     "cache",
-			})
+		// Sem conta identificada: se o recibo assinado deste dispositivo ainda
+		// cobre a janela offline, mantém o acesso.
+		if cacheUsable {
+			return v.store(v.cachedState(cached, ""))
 		}
 		return v.store(State{
 			Determined: true,
 			Reason:     ReasonNoIdentity,
 			Email:      email,
+			DeviceName: v.opts.DeviceName,
 			Source:     "identity",
 		})
 	}
 
-	if hasCache && cached.Email == email && cacheValid(cached, now) {
-		return v.store(State{
-			Determined: true,
-			Licensed:   true,
-			Email:      cached.Email,
-			Plan:       cached.Plan,
-			ExpiresAt:  cached.ExpiresAt,
-			ValidUntil: cached.ValidUntil,
-			Source:     "cache",
-		})
+	if cacheUsable && cached.Email == email {
+		return v.store(v.cachedState(cached, ""))
 	}
 
 	response, err := v.requestVerification(ctx, email)
 	if err != nil {
-		if hasCache && cacheValid(cached, now) {
-			return v.store(State{
-				Determined: true,
-				Licensed:   true,
-				Email:      cached.Email,
-				Plan:       cached.Plan,
-				ExpiresAt:  cached.ExpiresAt,
-				ValidUntil: cached.ValidUntil,
-				Source:     "cache",
-				Error:      err.Error(),
-			})
+		if cacheUsable {
+			return v.store(v.cachedState(cached, err.Error()))
 		}
 		return v.store(State{
 			Determined: true,
 			Reason:     ReasonOffline,
 			Email:      email,
+			DeviceName: v.opts.DeviceName,
 			Error:      err.Error(),
 		})
 	}
@@ -201,32 +193,59 @@ func (v *Verifier) Verify(ctx context.Context) State {
 	if !response.Licensed {
 		clearCache(cachePath)
 		return v.store(State{
-			Determined: true,
-			Reason:     response.Reason,
-			Email:      email,
+			Determined:  true,
+			Reason:      response.Reason,
+			Email:       email,
+			MaxDevices:  response.MaxDevices,
+			DevicesUsed: response.DevicesUsed,
+			DeviceName:  v.opts.DeviceName,
 		})
 	}
 
-	receipt, verifyErr := v.verifyReceipt(response.Payload, response.Signature)
+	receipt, verifyErr := v.verifyReceipt(response.Payload, response.Signature, v.opts.DeviceID)
 	if verifyErr != nil {
 		return v.store(State{
 			Determined: true,
 			Reason:     ReasonNotLicensed,
 			Email:      email,
+			DeviceName: v.opts.DeviceName,
 			Error:      verifyErr.Error(),
 		})
 	}
 
 	saveCache(cachePath, receipt)
 	return v.store(State{
-		Determined: true,
-		Licensed:   true,
-		Email:      receipt.Email,
-		Plan:       receipt.Plan,
-		ExpiresAt:  receipt.ExpiresAt,
-		ValidUntil: receipt.ValidUntil,
-		Source:     "online",
+		Determined:  true,
+		Licensed:    true,
+		Email:       receipt.Email,
+		Plan:        receipt.Plan,
+		ExpiresAt:   receipt.ExpiresAt,
+		MaxDevices:  receipt.MaxDevices,
+		DevicesUsed: receipt.DevicesUsed,
+		DeviceName:  v.opts.DeviceName,
+		ValidUntil:  receipt.ValidUntil,
+		Source:      "online",
 	})
+}
+
+func cacheMatchesDevice(receipt Receipt, deviceID string) bool {
+	return receipt.DeviceID == "" || deviceID == "" || receipt.DeviceID == deviceID
+}
+
+func (v *Verifier) cachedState(cached Receipt, errMsg string) State {
+	return State{
+		Determined:  true,
+		Licensed:    true,
+		Email:       cached.Email,
+		Plan:        cached.Plan,
+		ExpiresAt:   cached.ExpiresAt,
+		MaxDevices:  cached.MaxDevices,
+		DevicesUsed: cached.DevicesUsed,
+		DeviceName:  v.opts.DeviceName,
+		ValidUntil:  cached.ValidUntil,
+		Source:      "cache",
+		Error:       errMsg,
+	}
 }
 
 // Refresh força a revalidação online, ignorando o cache.
@@ -249,23 +268,31 @@ func (v *Verifier) publicKey() ([]byte, error) {
 
 // verifyRequest/verifyResponse espelham o contrato de /api/license/verify.
 type verifyRequest struct {
-	Email string `json:"email"`
+	Email      string `json:"email"`
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName,omitempty"`
 }
 
 type verifyResponse struct {
-	Licensed  bool   `json:"licensed"`
-	Reason    string `json:"reason,omitempty"`
-	Email     string `json:"email,omitempty"`
-	Payload   string `json:"payload,omitempty"`
-	Signature string `json:"signature,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Code      string `json:"code,omitempty"`
+	Licensed    bool   `json:"licensed"`
+	Reason      string `json:"reason,omitempty"`
+	Email       string `json:"email,omitempty"`
+	MaxDevices  int    `json:"maxDevices,omitempty"`
+	DevicesUsed int    `json:"devicesUsed,omitempty"`
+	Payload     string `json:"payload,omitempty"`
+	Signature   string `json:"signature,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Code        string `json:"code,omitempty"`
 }
 
 func (v *Verifier) requestVerification(ctx context.Context, email string) (verifyResponse, error) {
 	endpoint := strings.TrimRight(v.opts.BaseURL, "/") + "/api/license/verify"
 
-	body, err := json.Marshal(verifyRequest{Email: email})
+	body, err := json.Marshal(verifyRequest{
+		Email:      email,
+		DeviceID:   v.opts.DeviceID,
+		DeviceName: v.opts.DeviceName,
+	})
 	if err != nil {
 		return verifyResponse{}, err
 	}

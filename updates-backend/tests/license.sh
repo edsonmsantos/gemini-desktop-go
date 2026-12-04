@@ -85,7 +85,7 @@ verify() {
 }
 
 # 1. Conta sem licença
-RESP=$(verify -d "{\"email\":\"$OTHER_EMAIL\"}")
+RESP=$(verify -d "{\"email\":\"$OTHER_EMAIL\",\"deviceId\":\"dev-smoke-0001\"}")
 [[ "$RESP" == *'"licensed":false'* && "$RESP" == *'"reason":"not_licensed"'* ]] \
     || fail "conta sem licença deveria retornar not_licensed: $RESP"
 ok "conta sem licença retorna not_licensed"
@@ -95,6 +95,12 @@ CODE=$(curl -s -o "$TMP_DIR/out.json" -w "%{http_code}" -X POST "http://127.0.0.
     -H "Content-Type: application/json" -d '{}')
 [[ "$CODE" == "400" ]] || fail "e-mail ausente deveria dar 400, obteve $CODE: $(cat "$TMP_DIR/out.json")"
 ok "e-mail ausente retorna 400"
+
+# 2b. deviceId ausente → 400
+CODE=$(curl -s -o "$TMP_DIR/out.json" -w "%{http_code}" -X POST "http://127.0.0.1:$PORT/api/license/verify" \
+    -H "Content-Type: application/json" -d "{\"email\":\"$OTHER_EMAIL\"}")
+[[ "$CODE" == "400" ]] || fail "deviceId ausente deveria dar 400, obteve $CODE: $(cat "$TMP_DIR/out.json")"
+ok "deviceId ausente retorna 400"
 
 # 3. E-mail inválido → 400
 CODE=$(curl -s -o "$TMP_DIR/out.json" -w "%{http_code}" -X POST "http://127.0.0.1:$PORT/api/license/verify" \
@@ -117,12 +123,12 @@ CODE=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" -o /dev/null -w "%{http_code}
 [[ "$CODE" == "303" ]] || fail "login válido deveria redirecionar (303), obteve $CODE"
 ok "login válido no painel admin"
 
-# 6. Criar licença
+# 6. Criar licença com limite de 2 dispositivos
 CSRF=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" "http://127.0.0.1:$PORT/admin/licenses/new" | grep -o 'name="csrf" value="[^"]*"' | head -1 | sed 's/.*value="//;s/"//')
 CODE=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:$PORT/admin/licenses" \
-    --data-urlencode "csrf=$CSRF" --data-urlencode "email=$LICENSED_EMAIL" --data-urlencode "name=Conta Teste")
+    --data-urlencode "csrf=$CSRF" --data-urlencode "email=$LICENSED_EMAIL" --data-urlencode "name=Conta Teste" --data-urlencode "max_devices=2")
 [[ "$CODE" == "303" ]] || fail "criação de licença deveria redirecionar, obteve $CODE"
-ok "licença criada pelo painel"
+ok "licença criada pelo painel (max_devices=2)"
 
 # 7. POST sem CSRF → 403
 CODE=$(curl -s -b "$TMP_DIR/jar" -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:$PORT/admin/licenses" \
@@ -130,9 +136,10 @@ CODE=$(curl -s -b "$TMP_DIR/jar" -o /dev/null -w "%{http_code}" -X POST "http://
 [[ "$CODE" == "403" ]] || fail "POST sem CSRF deveria dar 403, obteve $CODE"
 ok "POST sem CSRF é bloqueado"
 
-# 8. Conta licenciada recebe recibo assinado válido
-RESP=$(verify -H "X-Gmd-Version: 0.9.0" -H "X-Gmd-OS: linux" -d "{\"email\":\"$LICENSED_EMAIL\"}")
-[[ "$RESP" == *'"licensed":true'* ]] || fail "conta licenciada deveria retornar licensed:true: $RESP"
+# 8. Conta licenciada recebe recibo assinado válido e registra 1º dispositivo
+RESP=$(verify -H "X-Gmd-Version: 0.9.0" -H "X-Gmd-OS: linux" -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0001\",\"deviceName\":\"pc-1\"}")
+[[ "$RESP" == *'"licensed":true'* && "$RESP" == *'"devicesUsed":1'* && "$RESP" == *'"maxDevices":2'* ]] \
+    || fail "conta licenciada deveria retornar licensed:true e 1/2 dispositivos: $RESP"
 
 PAYLOAD_B64=$(echo "$RESP" | php -r '$d=json_decode(stream_get_contents(STDIN),true); echo $d["payload"] ?? "";')
 SIGNATURE=$(echo "$RESP" | php -r '$d=json_decode(stream_get_contents(STDIN),true); echo $d["signature"] ?? "";')
@@ -166,19 +173,37 @@ echo ($row["last_seen_version"] ?? "") . "|" . (($row["last_seen_at"] ?? "") !==
 [[ "$SEEN" == "0.9.0|yes" ]] || fail "telemetria não registrada: $SEEN"
 ok "telemetria de acesso registrada"
 
-# 11. E-mail sem distinção de caixa é aceito
-RESP=$(verify -d '{"email":"Licenciado@Example.COM"}')
-[[ "$RESP" == *'"licensed":true'* ]] || fail "e-mail com outra caixa deveria ser aceito: $RESP"
+# 11. E-mail sem distinção de caixa no mesmo dispositivo mantém 1/2
+RESP=$(verify -d '{"email":"Licenciado@Example.COM","deviceId":"dev-smoke-0001","deviceName":"pc-1"}')
+[[ "$RESP" == *'"licensed":true'* && "$RESP" == *'"devicesUsed":1'* ]] || fail "e-mail com outra caixa no mesmo dispositivo deveria manter 1/2: $RESP"
 ok "e-mail é comparado sem distinção de caixa"
 
-# 12. Suspender licença bloqueia
+# 11b. 2º dispositivo distinto ocupa 2/2; 3º dispositivo é bloqueado e remoção libera vaga
+RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0002\",\"deviceName\":\"pc-2\"}")
+[[ "$RESP" == *'"licensed":true'* && "$RESP" == *'"devicesUsed":2'* ]] || fail "2º dispositivo deveria ocupar 2/2: $RESP"
+
+RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0003\",\"deviceName\":\"pc-3\"}")
+[[ "$RESP" == *'"licensed":false'* && "$RESP" == *'"reason":"device_limit_reached"'* ]] || fail "3º dispositivo deveria bloquear com device_limit_reached: $RESP"
+ok "limite de dispositivos (2/2) bloqueia o 3º dispositivo"
+
 ID=$(php -r '$db=new PDO("sqlite:".$argv[1]); echo $db->query("SELECT id FROM licenses WHERE email=\"licenciado@example.com\"")->fetchColumn();' "$TMP_DIR/data/updates.db")
+DEV1_ROW_ID=$(php -r '$db=new PDO("sqlite:".$argv[1]); echo $db->query("SELECT id FROM license_devices WHERE device_id=\"dev-smoke-0001\"")->fetchColumn();' "$TMP_DIR/data/updates.db")
+CSRF=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" "http://127.0.0.1:$PORT/admin/licenses/$ID/edit" | grep -o 'name="csrf" value="[^"]*"' | head -1 | sed 's/.*value="//;s/"//')
+CODE=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:$PORT/admin/licenses/$ID/devices/$DEV1_ROW_ID/delete" \
+    --data-urlencode "csrf=$CSRF")
+[[ "$CODE" == "303" ]] || fail "remoção de dispositivo deveria redirecionar (303), obteve $CODE"
+
+RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0003\",\"deviceName\":\"pc-3\"}")
+[[ "$RESP" == *'"licensed":true'* && "$RESP" == *'"devicesUsed":2'* ]] || fail "após remover pc-1, pc-3 deveria entrar (2/2): $RESP"
+ok "remoção de dispositivo no painel libera vaga"
+
+# 12. Suspender licença bloqueia
 CSRF=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" "http://127.0.0.1:$PORT/admin/licenses/$ID/edit" | grep -o 'name="csrf" value="[^"]*"' | head -1 | sed 's/.*value="//;s/"//')
 CODE=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:$PORT/admin/licenses/$ID" \
-    --data-urlencode "csrf=$CSRF" --data-urlencode "email=$LICENSED_EMAIL" --data-urlencode "status=suspended" --data-urlencode "plan=default")
+    --data-urlencode "csrf=$CSRF" --data-urlencode "email=$LICENSED_EMAIL" --data-urlencode "status=suspended" --data-urlencode "plan=default" --data-urlencode "max_devices=2")
 [[ "$CODE" == "303" ]] || fail "edição deveria redirecionar, obteve $CODE"
 
-RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\"}")
+RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0002\"}")
 [[ "$RESP" == *'"reason":"suspended"'* ]] || fail "licença suspensa deveria retornar suspended: $RESP"
 ok "licença suspensa bloqueia o acesso"
 
@@ -186,8 +211,8 @@ ok "licença suspensa bloqueia o acesso"
 CSRF=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" "http://127.0.0.1:$PORT/admin/licenses/$ID/edit" | grep -o 'name="csrf" value="[^"]*"' | head -1 | sed 's/.*value="//;s/"//')
 curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" -o /dev/null -X POST "http://127.0.0.1:$PORT/admin/licenses/$ID" \
     --data-urlencode "csrf=$CSRF" --data-urlencode "email=$LICENSED_EMAIL" --data-urlencode "status=active" \
-    --data-urlencode "expires_at=2020-01-01"
-RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\"}")
+    --data-urlencode "expires_at=2020-01-01" --data-urlencode "max_devices=2"
+RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0002\"}")
 [[ "$RESP" == *'"reason":"expired"'* ]] || fail "licença expirada deveria retornar expired: $RESP"
 ok "licença expirada bloqueia o acesso"
 
@@ -197,7 +222,7 @@ CODE=$(curl -s -b "$TMP_DIR/jar" -c "$TMP_DIR/jar" -o /dev/null -w "%{http_code}
     --data-urlencode "csrf=$CSRF")
 [[ "$CODE" == "303" ]] || fail "exclusão deveria redirecionar, obteve $CODE"
 
-RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\"}")
+RESP=$(verify -d "{\"email\":\"$LICENSED_EMAIL\",\"deviceId\":\"dev-smoke-0002\"}")
 [[ "$RESP" == *'"reason":"not_licensed"'* ]] || fail "após excluir deveria retornar not_licensed: $RESP"
 ok "licença excluída deixa de autorizar"
 

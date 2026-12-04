@@ -108,6 +108,11 @@ func (s *Server) runAgentLogin() {
 			log.Printf("[auth] aviso ao reiniciar agente após login: %v", rerr)
 		}
 		cancelRestart()
+
+		// Revalida a licença com a nova identidade autenticada.
+		verifyCtx, cancelVerify := context.WithTimeout(context.Background(), 15*time.Second)
+		s.refreshLicense(verifyCtx)
+		cancelVerify()
 	} else {
 		log.Printf("[auth] falha no login do agente (%s): %v", method, err)
 	}

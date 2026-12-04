@@ -87,7 +87,7 @@ func TestE2E_PHPBackend(t *testing.T) {
 	waitForServer(t, baseURL+"/api/health")
 
 	adminSession := loginAdmin(t, baseURL, "senha-e2e")
-	createLicense(t, baseURL, adminSession, "licenciado@example.com")
+	createLicense(t, baseURL, adminSession, "licenciado@example.com", 2)
 
 	cache := filepath.Join(dir, "license.json")
 	verifier := New(Options{
@@ -95,6 +95,8 @@ func TestE2E_PHPBackend(t *testing.T) {
 		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
 		CachePath:       cache,
 		Identity:        staticIdentity("licenciado@example.com"),
+		DeviceID:        "device-e2e-0001",
+		DeviceName:      "pc-1",
 	})
 
 	state := verifier.Verify(context.Background())
@@ -103,6 +105,9 @@ func TestE2E_PHPBackend(t *testing.T) {
 	}
 	if state.Email != "licenciado@example.com" {
 		t.Fatalf("e-mail inesperado: %q", state.Email)
+	}
+	if state.DevicesUsed != 1 || state.MaxDevices != 2 {
+		t.Fatalf("esperava 1/2 dispositivos usados, obteve %d/%d", state.DevicesUsed, state.MaxDevices)
 	}
 	if _, err := os.Stat(cache); err != nil {
 		t.Fatalf("recibo deveria ser cacheado: %v", err)
@@ -114,6 +119,7 @@ func TestE2E_PHPBackend(t *testing.T) {
 		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
 		CachePath:       filepath.Join(dir, "other.json"),
 		Identity:        staticIdentity("outro@example.com"),
+		DeviceID:        "device-e2e-0001",
 	})
 	otherState := otherVerifier.Verify(context.Background())
 	if otherState.Licensed {
@@ -123,15 +129,47 @@ func TestE2E_PHPBackend(t *testing.T) {
 		t.Fatalf("motivo inesperado: %q", otherState.Reason)
 	}
 
-	// E-mail com caixa diferente continua sendo a mesma conta.
+	// E-mail com caixa diferente no mesmo dispositivo mantém 1 dispositivo usado.
 	upperVerifier := New(Options{
 		BaseURL:         baseURL,
 		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
 		CachePath:       filepath.Join(dir, "upper.json"),
 		Identity:        staticIdentity("Licenciado@Example.com"),
+		DeviceID:        "device-e2e-0001",
+		DeviceName:      "pc-1",
 	})
-	if upperState := upperVerifier.Verify(context.Background()); !upperState.Licensed {
-		t.Fatalf("e-mail sem distinção de caixa deveria ser aceito: %+v", upperState)
+	if upperState := upperVerifier.Verify(context.Background()); !upperState.Licensed || upperState.DevicesUsed != 1 {
+		t.Fatalf("mesmo dispositivo com caixa diferente deveria continuar com 1 uso: %+v", upperState)
+	}
+
+	// Segundo dispositivo distinto ocupa a vaga 2/2.
+	dev2Verifier := New(Options{
+		BaseURL:         baseURL,
+		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
+		CachePath:       filepath.Join(dir, "dev2.json"),
+		Identity:        staticIdentity("licenciado@example.com"),
+		DeviceID:        "device-e2e-0002",
+		DeviceName:      "pc-2",
+	})
+	if dev2State := dev2Verifier.Verify(context.Background()); !dev2State.Licensed || dev2State.DevicesUsed != 2 {
+		t.Fatalf("segundo dispositivo deveria ocupar 2/2: %+v", dev2State)
+	}
+
+	// Terceiro dispositivo distinto é bloqueado por limite de dispositivos.
+	dev3Verifier := New(Options{
+		BaseURL:         baseURL,
+		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
+		CachePath:       filepath.Join(dir, "dev3.json"),
+		Identity:        staticIdentity("licenciado@example.com"),
+		DeviceID:        "device-e2e-0003",
+		DeviceName:      "pc-3",
+	})
+	dev3State := dev3Verifier.Verify(context.Background())
+	if dev3State.Licensed || dev3State.Reason != ReasonDeviceLimitReached {
+		t.Fatalf("terceiro dispositivo deveria ser bloqueado com device_limit_reached, obteve %+v", dev3State)
+	}
+	if dev3State.DevicesUsed != 2 || dev3State.MaxDevices != 2 {
+		t.Fatalf("esperava 2/2 na resposta de limite, obteve %d/%d", dev3State.DevicesUsed, dev3State.MaxDevices)
 	}
 
 	// Cache válido mantém o acesso quando o backend cai.
@@ -192,7 +230,7 @@ func loginAdmin(t *testing.T, baseURL, password string) *http.Client {
 	return client
 }
 
-func createLicense(t *testing.T, baseURL string, client *http.Client, email string) {
+func createLicense(t *testing.T, baseURL string, client *http.Client, email string, maxDevices int) {
 	t.Helper()
 	resp, err := client.Get(baseURL + "/admin/licenses/new")
 	if err != nil {
@@ -200,7 +238,7 @@ func createLicense(t *testing.T, baseURL string, client *http.Client, email stri
 	}
 	csrf := extractCSRF(readBody(t, resp))
 
-	form := "csrf=" + csrf + "&email=" + email + "&name=E2E"
+	form := "csrf=" + csrf + "&email=" + email + "&name=E2E&max_devices=" + strconv.Itoa(maxDevices)
 	req, _ := http.NewRequest(http.MethodPost, baseURL+"/admin/licenses", strings.NewReader(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err = client.Do(req)

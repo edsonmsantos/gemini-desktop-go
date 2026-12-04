@@ -150,7 +150,10 @@ func main() {
 
 	var licenseVerifier *license.Verifier
 	if cfg.LicenseRequired() {
-		licenseVerifier = license.New(license.Options{BaseURL: cfg.GetLicenseBaseURL()})
+		licenseVerifier = license.New(license.Options{
+			BaseURL:  cfg.GetLicenseBaseURL(),
+			Identity: license.IdentityForBinary(cfg.Agent.Command),
+		})
 		srv.SetLicenseVerifier(licenseVerifier)
 	}
 	srv.EnsureBrowserBridgeMCP()

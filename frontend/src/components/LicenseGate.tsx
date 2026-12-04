@@ -14,6 +14,7 @@ const TITLES: Record<string, string> = {
   not_licensed: 'Sua conta não tem licença',
   suspended: 'Licença suspensa',
   expired: 'Licença expirada',
+  device_limit_reached: 'Limite de dispositivos atingido',
   no_identity: 'Entre com sua conta Google',
   offline: 'Não foi possível validar a licença',
   not_configured: 'Verificação de licença indisponível'
@@ -26,6 +27,8 @@ const DESCRIPTIONS: Record<string, string> = {
     'O acesso desta conta foi suspenso. Entre em contato com o administrador para reativar a licença.',
   expired:
     'A licença desta conta expirou. Solicite a renovação ao administrador para continuar usando o aplicativo.',
+  device_limit_reached:
+    'Esta conta já atingiu o número máximo de dispositivos autorizados. Peça ao administrador para remover um dispositivo antigo ou ampliar o limite no painel.',
   no_identity:
     'O agente ainda não está conectado a uma conta Google. Faça login para que possamos verificar sua licença.',
   offline:
@@ -110,6 +113,15 @@ export const LicenseGate: React.FC<LicenseGateProps> = ({
             }}
           >
             Conta detectada: <strong style={{ color: 'var(--text-primary)' }}>{license.email}</strong>
+            {reason === 'device_limit_reached' && license.maxDevices ? (
+              <div style={{ marginTop: 4 }}>
+                Dispositivos em uso:{' '}
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {license.devicesUsed ?? license.maxDevices} de {license.maxDevices}
+                </strong>
+                {license.deviceName ? ` · Este dispositivo: ${license.deviceName}` : ''}
+              </div>
+            ) : null}
           </div>
         )}
 

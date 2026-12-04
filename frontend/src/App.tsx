@@ -281,6 +281,8 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       const res = await loginAgent()
       if (res.authenticated) {
         await loadAgentAuth()
+        await handleRefreshLicense()
+        void fetchAgentInfo().then(setAgentInfo).catch(() => {})
         return
       }
       // O usuário conclui o login no navegador; consulta o backend até refletir.
@@ -289,6 +291,8 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         const status = await loadAgentAuth()
         if (status?.authenticated) {
           setAgentAuthError(null)
+          await handleRefreshLicense()
+          void fetchAgentInfo().then(setAgentInfo).catch(() => {})
           return
         }
       }
@@ -299,7 +303,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setIsLoggingIn(false)
       await loadAgentAuth()
     }
-  }, [isLoggingIn, loadAgentAuth])
+  }, [isLoggingIn, loadAgentAuth, handleRefreshLicense])
 
   // Carregar dados iniciais do backend
   const loadInitialData = useCallback(async () => {
@@ -307,10 +311,16 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     // primeira leva de requisições saia sem autenticação (401 e UI vazia).
     await waitForSessionToken()
 
-    // 1. Info da conta / agente
+    // 1. Info da conta / agente e licença inicial
     const info = await fetchAgentInfo()
     setAgentInfo(info)
     await loadAgentAuth()
+    try {
+      const lic = await fetchLicense()
+      setLicense(lic)
+    } catch {
+      // ignore
+    }
 
     // 2. Modelos
     const modelList = await fetchModels()

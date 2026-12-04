@@ -177,21 +177,45 @@ if ($method === 'POST' && $path === '/admin/licenses') {
     $note = trim((string)($_POST['note'] ?? ''));
     $status = (string)($_POST['status'] ?? 'active');
     $plan = trim((string)($_POST['plan'] ?? 'default'));
+    $maxDevices = parseMaxDevices((string)($_POST['max_devices'] ?? '3'));
     $expiresAt = parseExpires((string)($_POST['expires_at'] ?? ''));
 
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        renderForm(null, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Informe um e-mail válido.');
+        renderForm(null, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'max_devices' => (string)$maxDevices, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Informe um e-mail válido.');
         exit;
     }
 
     if ($db->findLicense($email) !== null) {
-        renderForm(null, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Já existe uma licença para este e-mail.');
+        renderForm(null, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'max_devices' => (string)$maxDevices, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Já existe uma licença para este e-mail.');
         exit;
     }
 
-    $db->createLicense($email, $name, $note, $status, $plan !== '' ? $plan : 'default', $expiresAt);
+    $db->createLicense($email, $name, $note, $status, $plan !== '' ? $plan : 'default', $expiresAt, $maxDevices);
     flashSet('Licença criada com sucesso.');
     adminRedirect('/admin/licenses');
+}
+
+// Rotas de dispositivos vinculados:
+// POST /admin/licenses/{id}/devices/{deviceRowId}/delete
+// POST /admin/licenses/{id}/devices/clear
+if (preg_match('#^/admin/licenses/(\d+)/devices/(?:(\d+)/delete|clear)$#', $path, $dm)) {
+    requireLogin();
+    verifyCsrf();
+    $id = (int)$dm[1];
+    $license = $db->getLicense($id);
+    if ($license === null) {
+        http_response_code(404);
+        echo '<!doctype html><meta charset="utf-8"><p>Licença não encontrada. <a href="/admin/licenses">Voltar</a></p>';
+        exit;
+    }
+    if (!empty($dm[2])) {
+        $db->removeLicenseDevice($id, (int)$dm[2]);
+        flashSet('Dispositivo removido.');
+    } else {
+        $db->clearLicenseDevices($id);
+        flashSet('Dispositivos vinculados limpos.');
+    }
+    adminRedirect('/admin/licenses/' . $id . '/edit');
 }
 
 // Rotas com id: /admin/licenses/{id}/edit, /admin/licenses/{id}, /admin/licenses/{id}/delete
@@ -207,7 +231,8 @@ if (preg_match('#^/admin/licenses/(\d+)(/edit|/delete)?$#', $path, $m)) {
     }
 
     if ($method === 'GET' && $action === '/edit') {
-        renderForm($license, []);
+        $devices = $db->listLicenseDevices($id);
+        renderForm($license, [], '', $devices);
         exit;
     }
 
@@ -226,20 +251,23 @@ if (preg_match('#^/admin/licenses/(\d+)(/edit|/delete)?$#', $path, $m)) {
         $note = trim((string)($_POST['note'] ?? ''));
         $status = (string)($_POST['status'] ?? 'active');
         $plan = trim((string)($_POST['plan'] ?? 'default'));
+        $maxDevices = parseMaxDevices((string)($_POST['max_devices'] ?? (string)($license['max_devices'] ?? 3)));
         $expiresAt = parseExpires((string)($_POST['expires_at'] ?? ''));
 
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            renderForm($license, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Informe um e-mail válido.');
+            $devices = $db->listLicenseDevices($id);
+            renderForm($license, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'max_devices' => (string)$maxDevices, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Informe um e-mail válido.', $devices);
             exit;
         }
 
         $existing = $db->findLicense($email);
         if ($existing !== null && (int)$existing['id'] !== $id) {
-            renderForm($license, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Já existe outra licença com este e-mail.');
+            $devices = $db->listLicenseDevices($id);
+            renderForm($license, ['email' => $email, 'name' => $name, 'note' => $note, 'status' => $status, 'plan' => $plan, 'max_devices' => (string)$maxDevices, 'expires_at' => (string)($_POST['expires_at'] ?? '')], 'Já existe outra licença com este e-mail.', $devices);
             exit;
         }
 
-        $db->updateLicense($id, $email, $name, $note, $status, $plan !== '' ? $plan : 'default', $expiresAt);
+        $db->updateLicense($id, $email, $name, $note, $status, $plan !== '' ? $plan : 'default', $expiresAt, $maxDevices);
         flashSet('Licença atualizada.');
         adminRedirect('/admin/licenses');
     }
@@ -251,6 +279,12 @@ echo '<!doctype html><meta charset="utf-8"><p>Página não encontrada. <a href="
 exit;
 
 // ------------------------------------------------------------- utilitários
+
+function parseMaxDevices(string $value): int
+{
+    $n = (int)trim($value);
+    return $n < 0 ? 0 : $n;
+}
 
 function parseExpires(string $value): ?string
 {
@@ -388,7 +422,7 @@ function renderList(array $licenses, string $query, string $flash): void
     }
 
     echo '<div class="card" style="padding:6px 6px"><table><thead><tr>'
-        . '<th>E-mail</th><th>Status</th><th>Plano</th><th>Expira</th><th>Último acesso</th><th></th>'
+        . '<th>E-mail</th><th>Status</th><th>Plano</th><th>Dispositivos</th><th>Expira</th><th>Último acesso</th><th></th>'
         . '</tr></thead><tbody>';
 
     foreach ($licenses as $license) {
@@ -401,6 +435,11 @@ function renderList(array $licenses, string $query, string $flash): void
         $pillClass = $expired ? 'expired' : ($status === 'suspended' ? 'suspended' : 'active');
         $pillLabel = $expired ? 'expirada' : ($status === 'suspended' ? 'suspensa' : 'ativa');
 
+        $used = (int)($license['devices_used'] ?? 0);
+        $maxDev = (int)($license['max_devices'] ?? 3);
+        $devLabel = $maxDev > 0 ? ($used . ' / ' . $maxDev) : ($used . ' / ∞');
+        $devClass = ($maxDev > 0 && $used >= $maxDev) ? 'suspended' : 'active';
+
         echo '<tr>'
             . '<td><strong>' . e((string)$license['email']) . '</strong>'
             . (!empty($license['name']) ? '<div class="muted">' . e((string)$license['name']) . '</div>' : '')
@@ -408,6 +447,7 @@ function renderList(array $licenses, string $query, string $flash): void
             . '</td>'
             . '<td><span class="pill ' . $pillClass . '">' . e($pillLabel) . '</span></td>'
             . '<td>' . e((string)($license['plan'] ?? 'default')) . '</td>'
+            . '<td><span class="pill ' . $devClass . '">' . e($devLabel) . '</span></td>'
             . '<td>' . (!empty($license['expires_at']) ? e(date('d/m/Y', (int)strtotime((string)$license['expires_at']))) : '<span class="muted">nunca</span>') . '</td>'
             . '<td class="muted">' . (!empty($license['last_seen_at']) ? e(date('d/m/Y H:i', (int)strtotime((string)$license['last_seen_at']))) : '—') . '</td>'
             . '<td><div class="row" style="gap:8px;justify-content:flex-end">'
@@ -423,7 +463,7 @@ function renderList(array $licenses, string $query, string $flash): void
     echo '</tbody></table></div></div></body></html>';
 }
 
-function renderForm(?array $license, array $old, string $error = ''): void
+function renderForm(?array $license, array $old, string $error = '', array $devices = []): void
 {
     $isEdit = $license !== null;
     renderHead($isEdit ? 'Editar licença' : 'Nova licença');
@@ -444,10 +484,14 @@ function renderForm(?array $license, array $old, string $error = ''): void
     };
 
     $status = $value('status', 'active');
+    $flash = $isEdit ? flashTake() : '';
 
     echo '<div class="wrap"><h1>' . ($isEdit ? 'Editar licença' : 'Nova licença') . '</h1>'
         . '<div class="sub">' . ($isEdit ? 'Alterações passam a valer na próxima verificação do aplicativo.' : 'Cadastre o e-mail da conta Google que poderá usar o aplicativo.') . '</div>';
 
+    if ($flash !== '') {
+        echo '<div class="msg ok">' . e($flash) . '</div>';
+    }
     if ($error !== '') {
         echo '<div class="msg err">' . e($error) . '</div>';
     }
@@ -466,6 +510,10 @@ function renderForm(?array $license, array $old, string $error = ''): void
 
         . '<label for="plan">Plano</label>'
         . '<input id="plan" type="text" name="plan" value="' . e($value('plan', 'default')) . '" placeholder="default">'
+
+        . '<label for="max_devices">Limite de dispositivos</label>'
+        . '<input id="max_devices" type="number" min="0" name="max_devices" value="' . e($value('max_devices', '3')) . '" required>'
+        . '<div class="muted" style="margin-top:6px">Cada hardware distinto ocupa 1 vaga ao entrar (0 = ilimitado).</div>'
 
         . '<label for="status">Status</label>'
         . '<select id="status" name="status">'
@@ -487,5 +535,53 @@ function renderForm(?array $license, array $old, string $error = ''): void
     echo '<div class="row" style="margin-top:22px">'
         . '<button class="btn" type="submit">' . ($isEdit ? 'Salvar alterações' : 'Criar licença') . '</button>'
         . '<a class="btn secondary" href="/admin/licenses">Cancelar</a>'
-        . '</div></form></div></div></body></html>';
+        . '</div></form></div>';
+
+    if ($isEdit) {
+        $used = count($devices);
+        $maxDev = (int)($license['max_devices'] ?? 3);
+        $capText = $maxDev > 0 ? ($used . ' de ' . $maxDev) : ($used . ' (ilimitado)');
+        echo '<div class="card" style="margin-top:22px">'
+            . '<div class="row" style="margin-bottom:12px">'
+            . '<div><strong style="font-size:16px">Dispositivos vinculados (' . e($capText) . ')</strong>'
+            . '<div class="muted">Remova um dispositivo antigo para liberar vaga para outra máquina.</div></div>'
+            . '<span class="spacer"></span>';
+        if ($used > 0) {
+            echo '<form class="inline" method="post" action="/admin/licenses/' . (int)$license['id'] . '/devices/clear" '
+                . 'onsubmit="return confirm(\'Remover todos os dispositivos vinculados?\');">'
+                . '<input type="hidden" name="csrf" value="' . e((string)$_SESSION['csrf']) . '">'
+                . '<button class="btn danger small" type="submit">Limpar todos</button></form>';
+        }
+        echo '</div>';
+
+        if (empty($devices)) {
+            echo '<div class="empty" style="padding:20px">Nenhum dispositivo registrado ainda.</div>';
+        } else {
+            echo '<table><thead><tr>'
+                . '<th>Dispositivo</th><th>SO / Versão</th><th>ID de hardware</th><th>Primeiro acesso</th><th>Último acesso</th><th></th>'
+                . '</tr></thead><tbody>';
+            foreach ($devices as $dev) {
+                $devName = trim((string)($dev['device_name'] ?? ''));
+                $devId = (string)($dev['device_id'] ?? '');
+                $shortId = strlen($devId) > 16 ? substr($devId, 0, 16) . '…' : $devId;
+                $osVer = trim((string)($dev['os'] ?? '')) . (!empty($dev['app_version']) ? ' · v' . (string)$dev['app_version'] : '');
+                echo '<tr>'
+                    . '<td><strong>' . e($devName !== '' ? $devName : 'Dispositivo sem nome') . '</strong></td>'
+                    . '<td class="muted">' . e($osVer !== '' ? $osVer : '—') . '</td>'
+                    . '<td><code title="' . e($devId) . '">' . e($shortId) . '</code></td>'
+                    . '<td class="muted">' . (!empty($dev['first_seen_at']) ? e(date('d/m/Y H:i', (int)strtotime((string)$dev['first_seen_at']))) : '—') . '</td>'
+                    . '<td class="muted">' . (!empty($dev['last_seen_at']) ? e(date('d/m/Y H:i', (int)strtotime((string)$dev['last_seen_at']))) : '—') . '</td>'
+                    . '<td style="text-align:right">'
+                    . '<form class="inline" method="post" action="/admin/licenses/' . (int)$license['id'] . '/devices/' . (int)$dev['id'] . '/delete" '
+                    . 'onsubmit="return confirm(\'Remover este dispositivo?\');">'
+                    . '<input type="hidden" name="csrf" value="' . e((string)$_SESSION['csrf']) . '">'
+                    . '<button class="btn danger small" type="submit">Remover</button></form>'
+                    . '</td></tr>';
+            }
+            echo '</tbody></table>';
+        }
+        echo '</div>';
+    }
+
+    echo '</div></body></html>';
 }

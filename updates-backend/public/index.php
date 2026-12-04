@@ -276,7 +276,7 @@ if ($method === 'POST' && $uri === '/api/deactivate') {
     }
 }
 
-// 5. POST /api/license/verify {email}
+// 5. POST /api/license/verify {email, deviceId, deviceName?}
 if ($method === 'POST' && $uri === '/api/license/verify') {
     // Rate limit simples por IP para proteger a consulta pública de licenças.
     if (!rateLimitAllowed($dataDir, 'license-verify', 30, 60)) {
@@ -290,8 +290,12 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
         jsonResponse(['error' => 'Campo email é obrigatório'], 400);
     }
 
+    $rawDeviceId = is_array($payload) ? trim((string)($payload['deviceId'] ?? '')) : '';
+    $deviceName = is_array($payload) ? substr(trim((string)($payload['deviceName'] ?? '')), 0, 120) : '';
+
     try {
         $email = License::normalizeEmail($rawEmail);
+        $deviceId = License::normalizeDeviceId($rawDeviceId);
     } catch (LicenseException $e) {
         jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
     }
@@ -310,9 +314,30 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
         ]);
     }
 
+    $clientVersion = substr(trim((string)($_SERVER['HTTP_X_GMD_VERSION'] ?? '')), 0, 40);
+    $clientOS = substr(trim((string)($_SERVER['HTTP_X_GMD_OS'] ?? '')), 0, 20);
+
+    $deviceCheck = $db->registerOrCheckDevice(
+        (int)$license['id'],
+        (int)($license['max_devices'] ?? 3),
+        $deviceId,
+        $deviceName,
+        $clientOS,
+        $clientVersion
+    );
+    if (!$deviceCheck['allowed']) {
+        jsonResponse([
+            'licensed' => false,
+            'reason' => 'device_limit_reached',
+            'email' => $email,
+            'maxDevices' => $deviceCheck['max_devices'],
+            'devicesUsed' => $deviceCheck['devices_used'],
+        ]);
+    }
+
     $licenseService = new License($config);
     try {
-        $receipt = $licenseService->issueReceipt($license);
+        $receipt = $licenseService->issueReceipt($license, $deviceId, (int)$deviceCheck['devices_used']);
     } catch (LicenseException $e) {
         jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
     }
@@ -320,8 +345,8 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
     $db->touchLicense(
         (int)$license['id'],
         null,
-        substr(trim((string)($_SERVER['HTTP_X_GMD_VERSION'] ?? '')), 0, 40),
-        substr(trim((string)($_SERVER['HTTP_X_GMD_OS'] ?? '')), 0, 20)
+        $clientVersion,
+        $clientOS
     );
 
     jsonResponse($receipt);

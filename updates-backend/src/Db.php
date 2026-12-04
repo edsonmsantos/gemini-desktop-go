@@ -24,6 +24,7 @@ class Db
         $this->pdo->exec('PRAGMA journal_mode = WAL;');
         $this->pdo->exec('PRAGMA synchronous = NORMAL;');
         $this->pdo->exec('PRAGMA busy_timeout = 5000;');
+        $this->pdo->exec('PRAGMA foreign_keys = ON;');
 
         $this->initSchema();
     }
@@ -81,6 +82,7 @@ class Db
                 note TEXT DEFAULT "",
                 status TEXT NOT NULL DEFAULT "active",
                 plan TEXT DEFAULT "default",
+                max_devices INTEGER NOT NULL DEFAULT 3,
                 expires_at DATETIME,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -91,6 +93,19 @@ class Db
             CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
             CREATE INDEX IF NOT EXISTS idx_licenses_sub ON licenses(google_sub);
         ');
+
+        // Migração segura para bancos existentes criados sem max_devices.
+        $cols = $this->pdo->query('PRAGMA table_info(licenses)')->fetchAll();
+        $hasMaxDevices = false;
+        foreach ($cols as $col) {
+            if (($col['name'] ?? '') === 'max_devices') {
+                $hasMaxDevices = true;
+                break;
+            }
+        }
+        if (!$hasMaxDevices) {
+            $this->pdo->exec('ALTER TABLE licenses ADD COLUMN max_devices INTEGER NOT NULL DEFAULT 3;');
+        }
 
         // E-mails são normalizados (lowercase) pela aplicação; índice único garante
         // que uma conta não seja cadastrada duas vezes.
@@ -104,6 +119,24 @@ class Db
             ');
             $this->pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_email ON licenses(email);');
         }
+
+        $this->pdo->exec('
+            CREATE TABLE IF NOT EXISTS license_devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                license_id INTEGER NOT NULL,
+                device_id TEXT NOT NULL,
+                device_name TEXT DEFAULT "",
+                os TEXT DEFAULT "",
+                app_version TEXT DEFAULT "",
+                first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(license_id) REFERENCES licenses(id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_license_devices_unique
+                ON license_devices(license_id, device_id);
+            CREATE INDEX IF NOT EXISTS idx_license_devices_license
+                ON license_devices(license_id);
+        ');
     }
 
     public function getLatestActive(string $app, string $os, string $arch, string $channel = 'stable'): ?array
@@ -227,7 +260,7 @@ class Db
 
     // ---------------------------------------------------------------- licenças
 
-    private const LICENSE_COLUMNS = 'id, email, google_sub, name, note, status, plan, expires_at, created_at, updated_at, last_seen_at, last_seen_version, last_seen_os';
+    private const LICENSE_COLUMNS = 'id, email, google_sub, name, note, status, plan, max_devices, expires_at, created_at, updated_at, last_seen_at, last_seen_version, last_seen_os, (SELECT COUNT(*) FROM license_devices d WHERE d.license_id = licenses.id) AS devices_used';
 
     /**
      * Localiza a licença de uma conta autenticada pelo Google.
@@ -308,11 +341,12 @@ class Db
         string $note = '',
         string $status = 'active',
         string $plan = 'default',
-        ?string $expiresAt = null
+        ?string $expiresAt = null,
+        int $maxDevices = 3
     ): int {
         $stmt = $this->pdo->prepare('
-            INSERT INTO licenses (email, name, note, status, plan, expires_at)
-            VALUES (:email, :name, :note, :status, :plan, :expires_at)
+            INSERT INTO licenses (email, name, note, status, plan, max_devices, expires_at)
+            VALUES (:email, :name, :note, :status, :plan, :max_devices, :expires_at)
         ');
         $stmt->execute([
             ':email' => self::normalizeEmail($email),
@@ -320,6 +354,7 @@ class Db
             ':note' => $note,
             ':status' => self::normalizeStatus($status),
             ':plan' => $plan,
+            ':max_devices' => max(0, $maxDevices),
             ':expires_at' => $expiresAt,
         ]);
         return (int)$this->pdo->lastInsertId();
@@ -332,7 +367,8 @@ class Db
         string $note,
         string $status,
         string $plan,
-        ?string $expiresAt
+        ?string $expiresAt,
+        int $maxDevices = 3
     ): bool {
         $stmt = $this->pdo->prepare('
             UPDATE licenses
@@ -341,6 +377,7 @@ class Db
                 note = :note,
                 status = :status,
                 plan = :plan,
+                max_devices = :max_devices,
                 expires_at = :expires_at,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = :id
@@ -351,6 +388,7 @@ class Db
             ':note' => $note,
             ':status' => self::normalizeStatus($status),
             ':plan' => $plan,
+            ':max_devices' => max(0, $maxDevices),
             ':expires_at' => $expiresAt,
             ':id' => $id,
         ]);
@@ -359,9 +397,117 @@ class Db
 
     public function deleteLicense(int $id): bool
     {
+        $delDevices = $this->pdo->prepare('DELETE FROM license_devices WHERE license_id = :id');
+        $delDevices->execute([':id' => $id]);
+
         $stmt = $this->pdo->prepare('DELETE FROM licenses WHERE id = :id');
         $stmt->execute([':id' => $id]);
         return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * Verifica se o dispositivo já está vinculado à licença ou se ainda há vaga
+     * disponível; registra atomicamente sob BEGIN IMMEDIATE para evitar corrida.
+     */
+    public function registerOrCheckDevice(
+        int $licenseId,
+        int $maxDevices,
+        string $deviceId,
+        string $deviceName = '',
+        string $os = '',
+        string $version = ''
+    ): array {
+        $maxDevices = max(0, $maxDevices);
+        $this->pdo->exec('BEGIN IMMEDIATE');
+        try {
+            $find = $this->pdo->prepare('
+                SELECT id FROM license_devices
+                WHERE license_id = :license_id AND device_id = :device_id
+                LIMIT 1
+            ');
+            $find->execute([':license_id' => $licenseId, ':device_id' => $deviceId]);
+            $existingId = $find->fetchColumn();
+
+            if ($existingId !== false) {
+                $upd = $this->pdo->prepare('
+                    UPDATE license_devices
+                    SET device_name = COALESCE(NULLIF(:name, \'\'), device_name),
+                        os = COALESCE(NULLIF(:os, \'\'), os),
+                        app_version = COALESCE(NULLIF(:version, \'\'), app_version),
+                        last_seen_at = CURRENT_TIMESTAMP
+                    WHERE id = :id
+                ');
+                $upd->execute([
+                    ':name' => $deviceName,
+                    ':os' => $os,
+                    ':version' => $version,
+                    ':id' => (int)$existingId,
+                ]);
+                $used = $this->countLicenseDevices($licenseId);
+                $this->pdo->exec('COMMIT');
+                return ['allowed' => true, 'devices_used' => $used, 'max_devices' => $maxDevices];
+            }
+
+            $used = $this->countLicenseDevices($licenseId);
+            if ($maxDevices > 0 && $used >= $maxDevices) {
+                $this->pdo->exec('ROLLBACK');
+                return ['allowed' => false, 'devices_used' => $used, 'max_devices' => $maxDevices];
+            }
+
+            $ins = $this->pdo->prepare('
+                INSERT INTO license_devices (license_id, device_id, device_name, os, app_version)
+                VALUES (:license_id, :device_id, :name, :os, :version)
+            ');
+            $ins->execute([
+                ':license_id' => $licenseId,
+                ':device_id' => $deviceId,
+                ':name' => $deviceName,
+                ':os' => $os,
+                ':version' => $version,
+            ]);
+            $this->pdo->exec('COMMIT');
+            return ['allowed' => true, 'devices_used' => $used + 1, 'max_devices' => $maxDevices];
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->exec('ROLLBACK');
+            }
+            throw $e;
+        }
+    }
+
+    public function countLicenseDevices(int $licenseId): int
+    {
+        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM license_devices WHERE license_id = :id');
+        $stmt->execute([':id' => $licenseId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    public function listLicenseDevices(int $licenseId): array
+    {
+        $stmt = $this->pdo->prepare('
+            SELECT id, license_id, device_id, device_name, os, app_version, first_seen_at, last_seen_at
+            FROM license_devices
+            WHERE license_id = :id
+            ORDER BY last_seen_at DESC, id DESC
+        ');
+        $stmt->execute([':id' => $licenseId]);
+        return $stmt->fetchAll();
+    }
+
+    public function removeLicenseDevice(int $licenseId, int $deviceRowId): bool
+    {
+        $stmt = $this->pdo->prepare('
+            DELETE FROM license_devices WHERE id = :row_id AND license_id = :license_id
+        ');
+        $stmt->execute([':row_id' => $deviceRowId, ':license_id' => $licenseId]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function clearLicenseDevices(int $licenseId): int
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM license_devices WHERE license_id = :license_id');
+        $stmt->execute([':license_id' => $licenseId]);
+        return $stmt->rowCount();
     }
 
     public function countLicenses(): int

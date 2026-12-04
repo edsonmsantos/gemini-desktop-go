@@ -213,6 +213,7 @@ export type LicenseReason =
   | 'not_licensed'
   | 'suspended'
   | 'expired'
+  | 'device_limit_reached'
   | 'no_identity'
   | 'offline'
   | 'not_configured'
@@ -224,6 +225,9 @@ export interface LicenseStatus {
   email?: string
   plan?: string
   expiresAt?: string
+  maxDevices?: number
+  devicesUsed?: number
+  deviceName?: string
   validUntil?: string
   source?: string
   checkedAt?: string

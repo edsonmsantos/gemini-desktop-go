@@ -72,3 +72,33 @@ func TestNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCredentialBlob(t *testing.T) {
+	idTok, email, ok := parseCredentialBlob([]byte(`{"token":"abc","auth_method":"consumer","id_token_email":"user@example.com","id_token":"tok123"}`))
+	if !ok || email != "user@example.com" || idTok != "tok123" {
+		t.Fatalf("parse falhou: ok=%v email=%q idTok=%q", ok, email, idTok)
+	}
+
+	if _, _, ok := parseCredentialBlob([]byte(`raw-non-json-token`)); ok {
+		t.Fatal("blob não-JSON não deveria marcar parsedOK=true")
+	}
+
+	if _, _, ok := parseCredentialBlob(nil); ok {
+		t.Fatal("blob vazio não deveria marcar parsedOK=true")
+	}
+}
+
+func TestDetect_AgyWithoutDBusFallsBackSafely(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("ANTIGRAVITY_API_KEY", "")
+
+	st := Detect("agy")
+	if st.Determined {
+		t.Fatalf("sem keyring disponível e sem oauth_creds.json não deveria bloquear: %+v", st)
+	}
+}

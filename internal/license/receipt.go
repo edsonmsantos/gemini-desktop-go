@@ -11,11 +11,14 @@ import (
 
 // Receipt é o conteúdo assinado devolvido pelo servidor.
 type Receipt struct {
-	Licensed   bool   `json:"licensed"`
-	Email      string `json:"email"`
-	Plan       string `json:"plan"`
-	ExpiresAt  string `json:"expiresAt"`
-	ValidUntil string `json:"validUntil"`
+	Licensed    bool   `json:"licensed"`
+	Email       string `json:"email"`
+	Plan        string `json:"plan"`
+	ExpiresAt   string `json:"expiresAt"`
+	ValidUntil  string `json:"validUntil"`
+	DeviceID    string `json:"deviceId,omitempty"`
+	MaxDevices  int    `json:"maxDevices,omitempty"`
+	DevicesUsed int    `json:"devicesUsed,omitempty"`
 }
 
 // ValidUntilTime interpreta o campo validUntil (RFC 3339 em UTC).
@@ -31,7 +34,7 @@ func (r Receipt) ValidUntilTime() time.Time {
 }
 
 // verifyReceipt valida a assinatura Ed25519 e devolve o conteúdo do recibo.
-func (v *Verifier) verifyReceipt(payloadB64, signatureB64 string) (Receipt, error) {
+func (v *Verifier) verifyReceipt(payloadB64, signatureB64, expectedDeviceID string) (Receipt, error) {
 	var receipt Receipt
 
 	if strings.TrimSpace(payloadB64) == "" || strings.TrimSpace(signatureB64) == "" {
@@ -66,6 +69,10 @@ func (v *Verifier) verifyReceipt(payloadB64, signatureB64 string) (Receipt, erro
 
 	if !receipt.Licensed {
 		return receipt, fmt.Errorf("recibo não autoriza o uso")
+	}
+
+	if receipt.DeviceID != "" && expectedDeviceID != "" && receipt.DeviceID != expectedDeviceID {
+		return receipt, fmt.Errorf("recibo emitido para outro dispositivo")
 	}
 
 	return receipt, nil

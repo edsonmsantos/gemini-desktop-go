@@ -36,11 +36,26 @@ class License
         return $email;
     }
 
+    /**
+     * Valida o identificador de hardware enviado pelo cliente.
+     *
+     * @throws LicenseException quando o identificador está ausente ou malformado.
+     */
+    public static function normalizeDeviceId(string $deviceId): string
+    {
+        $deviceId = trim($deviceId);
+        if ($deviceId === '' || !preg_match('/^[A-Za-z0-9._:-]{8,128}$/', $deviceId)) {
+            throw new LicenseException('invalid_device', 'Identificador de dispositivo inválido ou ausente');
+        }
+        return $deviceId;
+    }
+
     /** Monta o recibo assinado devolvido ao cliente. */
-    public function issueReceipt(array $license): array
+    public function issueReceipt(array $license, string $deviceId = '', int $devicesUsed = 0): array
     {
         $graceHours = (int)($this->config['offline_grace_hours'] ?? 72);
         $validUntil = time() + max(0, $graceHours) * 3600;
+        $maxDevices = (int)($license['max_devices'] ?? 3);
 
         $payload = [
             'licensed' => true,
@@ -48,6 +63,9 @@ class License
             'plan' => (string)($license['plan'] ?? 'default'),
             'expiresAt' => $license['expires_at'] !== null ? (string)$license['expires_at'] : null,
             'validUntil' => gmdate('Y-m-d\TH:i:s\Z', $validUntil),
+            'deviceId' => $deviceId,
+            'maxDevices' => $maxDevices,
+            'devicesUsed' => $devicesUsed,
         ];
 
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -57,6 +75,8 @@ class License
 
         return [
             'licensed' => true,
+            'maxDevices' => $maxDevices,
+            'devicesUsed' => $devicesUsed,
             'payload' => self::encodeSegment($json),
             'signature' => base64_encode($this->sign($json)),
         ];

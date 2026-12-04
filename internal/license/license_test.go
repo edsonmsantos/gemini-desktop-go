@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -235,5 +236,108 @@ func TestUnconfiguredBaseURLDoesNotBlock(t *testing.T) {
 	}
 	if state.Blocked() {
 		t.Fatal("estado indeterminado não deve bloquear")
+	}
+}
+
+func TestIdentityForBinary_GoogleAccountsFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+
+	dir := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "google_accounts.json"), []byte(`{"active":"  cli@example.com  "}`), 0o600); err != nil {
+		t.Fatalf("google_accounts: %v", err)
+	}
+
+	email, ok := IdentityForBinary("gemini")()
+	if !ok || email != "cli@example.com" {
+		t.Fatalf("gemini deveria resolver google_accounts.json, obteve ok=%v email=%q", ok, email)
+	}
+
+	emailAgy, okAgy := IdentityForBinary("agy")()
+	if !okAgy || emailAgy != "cli@example.com" {
+		t.Fatalf("agy sem keyring deveria usar fallback de google_accounts.json, obteve ok=%v email=%q", okAgy, emailAgy)
+	}
+}
+
+func TestDefaultDevice_Stable(t *testing.T) {
+	id1, name1 := DefaultDevice()
+	id2, name2 := DefaultDevice()
+	if len(id1) != 64 || id1 != id2 {
+		t.Fatalf("deviceID instável ou tamanho inesperado: %q vs %q", id1, id2)
+	}
+	if name1 == "" || name1 != name2 {
+		t.Fatalf("deviceName inválido: %q vs %q", name1, name2)
+	}
+}
+
+func TestVerifyDeviceLimitReached(t *testing.T) {
+	keys := newTestKeys(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req verifyRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode req: %v", err)
+		}
+		if req.DeviceID != "dev-hw-004" {
+			t.Errorf("esperava deviceId=dev-hw-004, obteve %q", req.DeviceID)
+		}
+		_ = json.NewEncoder(w).Encode(verifyResponse{
+			Licensed:    false,
+			Reason:      ReasonDeviceLimitReached,
+			Email:       req.Email,
+			MaxDevices:  3,
+			DevicesUsed: 3,
+		})
+	}))
+	defer server.Close()
+
+	v := New(Options{
+		BaseURL:         server.URL,
+		PublicKeyBase64: keys.pubB64,
+		Identity:        staticIdentity("a@gmail.com"),
+		CachePath:       filepath.Join(t.TempDir(), "l.json"),
+		DeviceID:        "dev-hw-004",
+		DeviceName:      "notebook-04",
+	})
+	state := v.Verify(context.Background())
+	if !state.Blocked() || state.Reason != ReasonDeviceLimitReached {
+		t.Fatalf("esperava bloqueio por limite de dispositivos, obteve %+v", state)
+	}
+	if state.MaxDevices != 3 || state.DevicesUsed != 3 {
+		t.Fatalf("esperava 3/3 dispositivos, obteve %d/%d", state.DevicesUsed, state.MaxDevices)
+	}
+}
+
+func TestCacheFromOtherDeviceIsIgnored(t *testing.T) {
+	keys := newTestKeys(t)
+	cache := filepath.Join(t.TempDir(), "license.json")
+	otherDeviceReceipt := validReceipt(time.Now().Add(48 * time.Hour))
+	otherDeviceReceipt.DeviceID = "device-outro"
+	saveCache(cache, otherDeviceReceipt)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(verifyResponse{
+			Licensed:    false,
+			Reason:      ReasonDeviceLimitReached,
+			MaxDevices:  1,
+			DevicesUsed: 1,
+		})
+	}))
+	defer server.Close()
+
+	v := New(Options{
+		BaseURL:         server.URL,
+		PublicKeyBase64: keys.pubB64,
+		Identity:        staticIdentity("fulano@example.com"),
+		CachePath:       cache,
+		DeviceID:        "device-atual",
+	})
+	state := v.Verify(context.Background())
+	if state.Licensed {
+		t.Fatalf("cache copiado de outro dispositivo não deveria liberar: %+v", state)
 	}
 }

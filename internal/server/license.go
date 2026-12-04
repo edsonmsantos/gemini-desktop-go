@@ -117,13 +117,17 @@ func (s *Server) requireLicensed(w http.ResponseWriter) bool {
 		return true
 	}
 	state := s.licenseStatus()
+	msg := "Sua conta Google não tem uma licença ativa para usar o Gemini Desktop."
+	if state.Reason == license.ReasonDeviceLimitReached {
+		msg = "Esta conta atingiu o limite máximo de dispositivos autorizados."
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusPreconditionFailed)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"code":   "license_not_licensed",
 		"reason": state.Reason,
 		"email":  state.Email,
-		"error":  "Sua conta Google não tem uma licença ativa para usar o Gemini Desktop.",
+		"error":  msg,
 	})
 	return false
 }
