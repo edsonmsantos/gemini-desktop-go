@@ -96,8 +96,6 @@ cd "$REPO_ROOT"
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
     WAILS_BIN="$(command -v wails || echo "$HOME/go/bin/wails")"
     [[ -x "$WAILS_BIN" ]] || fail "Wails CLI não encontrado em $WAILS_BIN"
-    command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || \
-        fail "Compilador MinGW (x86_64-w64-mingw32-gcc) não encontrado. Instale com: sudo apt install -y gcc-mingw-w64-x86-64"
 
     if [[ ! -d "$REPO_ROOT/frontend/node_modules" ]]; then
         step "Instalando dependências do frontend (npm ci)"
@@ -113,8 +111,14 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     (cd "$REPO_ROOT/frontend" && npm run build)
 
     step "Compilando binário Windows amd64 (v$VERSION)"
-    CC=x86_64-w64-mingw32-gcc "$WAILS_BIN" build -platform windows/amd64 \
-        -ldflags "-X geminidesktop-go/internal/updater.AppVersion=$VERSION"
+    if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+        CC=x86_64-w64-mingw32-gcc "$WAILS_BIN" build -platform windows/amd64 \
+            -ldflags "-X geminidesktop-go/internal/updater.AppVersion=$VERSION"
+    else
+        warn "MinGW ausente; usando Go WebView2Loader (pure-Go)."
+        "$WAILS_BIN" build -platform windows/amd64 \
+            -ldflags "-X geminidesktop-go/internal/updater.AppVersion=$VERSION"
+    fi
 else
     warn "Build do binário pulado (--skip-build)."
 fi

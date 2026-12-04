@@ -188,16 +188,16 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
         info "Compilando executável nativo Windows (x86-64 com WebView2)..."
         if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
             CC=x86_64-w64-mingw32-gcc "$WAILS_BIN" build -platform windows/amd64 -ldflags "-X geminidesktop-go/internal/updater.AppVersion=$VERSION"
-            success "Windows binário compilado: build/bin/geminidesktop-go.exe"
-            if command -v makensis >/dev/null 2>&1 && [[ -x "$SCRIPT_DIR/build-windows-installer.sh" ]]; then
-                info "Gerando instalador NSIS (v$VERSION)..."
-                "$SCRIPT_DIR/build-windows-installer.sh" --version "$VERSION" --skip-build
-            else
-                warn "makensis não encontrado; instalador Windows (.exe Setup) não foi regerado."
-            fi
         else
-            error "Compilador MinGW (x86_64-w64-mingw32-gcc) ausente no host para compilação Windows."
-            exit 1
+            info "MinGW ausente; compilando Windows via Go WebView2Loader (pure-Go)..."
+            "$WAILS_BIN" build -platform windows/amd64 -ldflags "-X geminidesktop-go/internal/updater.AppVersion=$VERSION"
+        fi
+        success "Windows binário compilado: build/bin/geminidesktop-go.exe"
+        if command -v makensis >/dev/null 2>&1 && [[ -x "$SCRIPT_DIR/build-windows-installer.sh" ]]; then
+            info "Gerando instalador NSIS (v$VERSION)..."
+            "$SCRIPT_DIR/build-windows-installer.sh" --version "$VERSION" --skip-build
+        else
+            warn "makensis não encontrado; instalador Windows (.exe Setup) não foi regerado."
         fi
     fi
 else
@@ -279,9 +279,16 @@ fi
 SETUP_NAME="GeminiDesktop-Setup-${VERSION}.exe"
 SETUP_FILE="$REPO_ROOT/build/bin/${SETUP_NAME}"
 LANDING_LOCAL="$REPO_ROOT/../site-geminidesktop/index.html"
+if [[ ! -f "$LANDING_LOCAL" ]]; then
+    LANDING_LOCAL="$REPO_ROOT/updates-backend/public/app.html"
+fi
 
-if [[ "$TARGET_WINDOWS" -eq 1 && -f "$LANDING_LOCAL" ]]; then
-    sed -i -E "s/GeminiDesktop-Setup(-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)?\.exe/${SETUP_NAME}/g" "$LANDING_LOCAL"
+if [[ "$TARGET_WINDOWS" -eq 1 && -f "$SETUP_FILE" ]]; then
+    for lf in "$REPO_ROOT/../site-geminidesktop/index.html" "$REPO_ROOT/updates-backend/public/app.html"; do
+        if [[ -f "$lf" ]]; then
+            sed -i -E "s/GeminiDesktop-Setup(-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)?\.exe/${SETUP_NAME}/g" "$lf"
+        fi
+    done
 fi
 
 if [[ "$SKIP_PUBLIC" -eq 0 && -n "$SSH_HOST" ]]; then
@@ -323,7 +330,7 @@ chmod 755 "\$PUB"
 if [ "$HAS_SETUP" -eq 1 ]; then
     ln -sfn "${SETUP_NAME}" "\$PUB/GeminiDesktop-Setup.exe"
 fi
-if [ "$TARGET_WINDOWS" -eq 1 ] && [ -f "\$PUB/app.html" ]; then
+if [ "$HAS_SETUP" -eq 1 ] && [ -f "\$PUB/app.html" ]; then
     sed -i -E "s/GeminiDesktop-Setup(-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)?\.exe/${SETUP_NAME}/g" "\$PUB/app.html"
 fi
 OWNER=""

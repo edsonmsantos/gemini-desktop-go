@@ -184,7 +184,7 @@ fi
 if [[ -n "$OWNER" ]] && id "$OWNER" >/dev/null 2>&1; then
     chown -R "$OWNER:$OWNER" "$DEST_DIR" || true
     chmod 775 "$DEST_DIR/data"
-    chmod 644 "$DEST_DIR/public/index.php" "$DEST_DIR/public/install.sh" "$DEST_DIR/src/"*.php 2>/dev/null || true
+    chmod 644 "$DEST_DIR/public/index.php" "$DEST_DIR/public/install.sh" "$DEST_DIR/public/"*.html "$DEST_DIR/src/"*.php 2>/dev/null || true
 fi
 
 # Detecta socket PHP-FPM ativo

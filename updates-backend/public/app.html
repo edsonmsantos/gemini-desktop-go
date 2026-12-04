@@ -1,0 +1,1797 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Gemini Desktop — seu assistente de IA instalado no computador</title>
+<meta name="description" content="Um assistente de IA que roda direto no seu computador: abre seus arquivos, organiza pastas, salva PDFs e avisa quando termina. Sem navegador, sem complicação." />
+<link rel="icon" type="image/png" sizes="48x48" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAI1UlEQVR42s2a249kVRXGf2vvfU5Vd1VfpqdnGJlhZgggKI7AiBguAhouEmOM+uCj0RcfMAb8K3zTR55MJIKJiZHEIEENIoYQEUIz3Js4M1zGkZ7pququU7ezL8uHqh4aGJhLH8Os5CSnTlXt/X37rNteawsfElU1IpIA3n777amFhYVbsyy71Vp7raruB7aLyLSq1gALGBERzkM0qSIkVY0iMlLVPrAKHFXVpZTS30+cOPGPvXv3Dj6M7fQDqlqA5eXlWlmW94cQXtNPWbz3r/V6vfuXl5drmzF+LPiiKA5675c2jZFUNahqnFwppVQ50MmYadM8YfJZVVXLslxqt9sHT0ti48FgMLgjhNDdID8Z6NOWOMGi3vtut9u94wMkVNVMVv6aEEKhqhpjDHqByQYm733RarWu2cBuAI4cOVLP8/xha20DiMYYywUmxhibUorOuUaz2Xz4yJEj9VNfDofD+zapzYUuXlW12+3eByDHjh2b3rlz50vOuUsBBQwXtiRAvPdHDh06dECKorir0Wg8PgEvVc6kJEggYioeeYx1bW3tbpNl2e2bmFU0vAJQ/ua3+F89iArgY9VvgSzLbjcicm3lL1mENBohh17CPP88aXV1PGdKVRv2tUZE9gGklKrR/QnItLwMq23KTp/46puoGDTFiqYYY7XW7jPA9gmbShU0Pvc8YRQoJKOz9CaUJSStauU3brcboDEJClKJ7htDfPsd0ouvMXR1hs15Vg6foHd0BaxFKyCxCWvDAPlYbaUS41Ug/PUJ4vqAnmtQ1OZp6QyvP/sfkk/EEE4Z+fmb2CmsuZmkxNXovjGUL7xAOvQKnWyK9dos7WyWbnORV94NLL/cwTkhxKp8hVgjIqYy8CdOEh97nG5Q1mtN2lPztPNFVrM5Om6Gx/4ZePe9hLMQY0XmsOXgpWPwodcj/uH39DprnKzP0pnaTjtf4GRtG6tuljU7wzvDGg8+qax2EsZA2LpX3eLqawIxhH6X8o8P0T92lJV8ivb0HK3aPCfr86zms7Rdkw5N+ibj0HvCL59InCgizuiW1UlCCGqtPQ/gAgi+fRz/xO8o3jzKf0ODjszTYZFVs0hbttGRBTp2hi7T9GWKYHOGarjs4sBPvy5cvsMREhgZX+ciMcZzIaBj7yEAhgSUR54mPfcIa8c7HA8zrMsCLd1FWxdoySJrzNFNc3SkSU9rjKROEAcCQ4Ud84Ef3Kjcc1WGETlnIudAIJ1KUhVInWXC4Ufwh59ldU05EbexxgLttItVdtBJO1jX7aylBYrQpJdy+qlOSUbEkmQ8XBRBXODWyxPfv044cJE9pdVRx0TkDATcWRo7GvqkYgk98TfC8WforbfopllazRk6ydCKlpPqaCdHETKKmFEES6GGgRpGAl6FpEpUQSYuREvHX16Ff73ruWl/4M4rDV/YJczmdhy4z0DCnUltNEXi8V/A4CnoHqdcH9EvM9azKbpNWI9KJ0InCp0Ea0EoBPoI/aSMBEYiRDVEHWcTipAixKhgBSdKdz3j0ZeUJ/4d2NlQbtgdufcWRz0zfFKMdWdIuREUDaswWCGMugwywzCbpkwZvZAokqXrDWtRKHyiK5GBRvoaGKaIjxEVJcp4f6AYkiiojE1qfAsCmoRBYWnFSHteGEXI7FiXPs4uPoHA5B8mI9v3c9LgGKl4BrP2FOXwRYYhEWMd7x2lh5EPlOIJlJSpxKeSYEuiCSSroBGJgmCQiV6IAWtgGJValvjy7sRtVxiu2S3snnWIARXdigptvImAqe8ir38Ht+1Osv6LlJ0/0e69jnpgBJgIBFQ9GgekNEA1R+MUqEdUELGYNHYIIoIijGLiuj2B737RcO3FlkZ9/BwDuQMrn2wEZ0FAxj8ThRQQk9No3sQV09fRXHuSl9uPkhklU8XpCBP6SFbDpGlINcQNMZqNlzsoKoIDRgkaWeBHNyh3f97QrFlAsBZyOzZww5ld6ll6obGSisnHNpECYnP2LHyTvH4lo5MPsW46ZEUkiyOsDiAWEHPE1RAcRhxGPEYtw2C5ZFvk3puVA7scqkLmoObAyfueR89io+7OI3gjJkNQknp2TF/B7bt+Qvner1lPx8lCDRuHGD+A2IeUg+RYU8OqYxRyLl+En91s2DPnSKI06+DMOLjLR63wDA7+/LMQjOQokbl8O3ft/CEXT+/BTo+wbohkQ9T2iFkfdQNM3kezyN7Fkvu/quyZE4xRZmuQGbCbVv0cNjaYlLa2RTLiCJKYqy/wjc98j9l6E8k96vqQDVDXR7I+KevTmB7y44MZe2YdxgqNmuA2uUg599T4DPX2sxSHI2hkz9Re7th+G1JTxCWi65NcQcoGjGyfb1+V87kdGWKgkct41beWzCejqpVsLZw4EomvLF7PZ2cvY5QPiTJC7YhC1rn6IstdexZIkpjOKgGPqkYDlBv6VMEmDyeOe3bcgqtljPKSoR0i9QHf2ncRUxnkmZwy2C0A37gtDdCb7C+3zMAgRFWunrmEA7OXMsgCBT0OLM5xYGEnahI1YzFbXPpNWHtm0pMiVVQ1E8a10K8tXI1kgs88t+/Yz4x1OGOxIlsuk25gFZFVE2N8a1IsqoTBxuIenN1PI6szU7NcP7cLBTJjK6nxbmBNKb1lgKVKy6ITNZpzDW6c3seX5vayu74NEcEZU2mROqW0JN1u985ms/nnKsvrGylAPwwZRE/NZtRMRmZsVc0HBaQoirvMG2+88bT3/nCVJfaNgDTtasxnU9Rshq1u9ROA9/7w+vr602NT7vX+by2mtLlXWmGLqdfr3QdgVNWsrKw84L1/dZLcxWptotLmTARcCOHVlZWVB1TVnGqztlqta7z3F3ybNYTwgTbrRmSzAN1u9w7v/QXb6A4hfLTRvSk8W4B2u32wLMsL7qiB936pKIrTHzX4MInl5eVar9e733v/qR/2CCG8NhwOP/awh5yGxGmP20yagfvZdNxGROzk93KWDYkPz6Xw/nEboA+sisjRGOOS9/6pVqv11Ccdt/kfAXd/5iW5EOkAAAAASUVORK5CYII=" />
+<style>
+  :root {
+    --bg: #f6f8fc;
+    --bg-soft: #eef2f9;
+    --panel: #ffffff;
+    --panel-2: #f4f6fb;
+    --line: rgba(17, 24, 39, 0.09);
+    --line-strong: rgba(17, 24, 39, 0.14);
+    --text: #16181d;
+    --muted: #565c6b;
+    --muted-2: #7b8193;
+    --blue: #1a73e8;
+    --blue-2: #0b57d0;
+    --violet: #8a3fd1;
+    --green: #0f9d58;
+    --radius: 20px;
+    --max: 1120px;
+    --font: "Google Sans", "Product Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+    --shadow-md: 0 12px 30px rgba(16, 24, 40, 0.08);
+    --shadow-lg: 0 30px 70px rgba(23, 60, 130, 0.14);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: -20% -10% auto -10%;
+    height: 78vh;
+    background:
+      radial-gradient(46% 58% at 48% 0%, rgba(26, 115, 232, 0.13), transparent 70%),
+      radial-gradient(40% 52% at 84% 6%, rgba(138, 63, 209, 0.10), transparent 70%),
+      radial-gradient(36% 44% at 8% 12%, rgba(15, 157, 88, 0.07), transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  a { color: inherit; text-decoration: none; }
+
+  .wrap {
+    width: 100%;
+    max-width: var(--max);
+    margin: 0 auto;
+    padding: 0 24px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* ---------- Nav ---------- */
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    backdrop-filter: blur(14px);
+    background: rgba(246, 248, 252, 0.78);
+    border-bottom: 1px solid transparent;
+    transition: border-color .25s ease, background .25s ease, box-shadow .25s ease;
+  }
+  .nav.scrolled {
+    border-bottom-color: var(--line);
+    background: rgba(255, 255, 255, 0.9);
+    box-shadow: 0 6px 24px rgba(16, 24, 40, 0.05);
+  }
+  .nav-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 68px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    font-size: 1.02rem;
+    color: var(--text);
+  }
+  .brand svg { width: 26px; height: 26px; }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    font-size: 0.92rem;
+    color: var(--muted);
+  }
+  .nav-links a:hover { color: var(--text); }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding: 12px 22px;
+    border-radius: 999px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: transform .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease;
+    white-space: nowrap;
+  }
+  .btn:active { transform: scale(.98); }
+  .btn-primary {
+    background: linear-gradient(180deg, #2f7ff0, #1a73e8);
+    color: #ffffff;
+    box-shadow: 0 8px 22px rgba(26, 115, 232, 0.28);
+  }
+  .btn-primary:hover { box-shadow: 0 12px 30px rgba(26, 115, 232, 0.36); transform: translateY(-1px); }
+  .btn-ghost {
+    background: #ffffff;
+    color: var(--text);
+    border-color: var(--line-strong);
+    box-shadow: var(--shadow-sm);
+  }
+  .btn-ghost:hover { background: #f9fafd; border-color: rgba(26, 115, 232, 0.35); }
+  .nav .btn { padding: 9px 18px; font-size: 0.88rem; }
+  .menu-toggle { display: none; background: none; border: none; color: var(--text); cursor: pointer; padding: 6px; }
+  .menu-toggle svg { width: 24px; height: 24px; }
+
+  /* ---------- Hero ---------- */
+  .hero { padding: 84px 0 56px; }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 1.02fr 0.98fr;
+    gap: 56px;
+    align-items: center;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.8);
+    box-shadow: var(--shadow-sm);
+    font-size: 0.8rem;
+    color: var(--muted);
+    margin-bottom: 24px;
+  }
+  .pill .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 4px rgba(15, 157, 88, 0.14);
+  }
+  h1 {
+    font-size: clamp(2.25rem, 4.6vw, 3.5rem);
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+    font-weight: 600;
+    margin-bottom: 22px;
+  }
+  h1 .grad {
+    background: linear-gradient(92deg, #1a73e8 0%, #7b2fd0 52%, #0b8a55 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .lede {
+    font-size: 1.1rem;
+    color: var(--muted);
+    max-width: 540px;
+    margin-bottom: 32px;
+  }
+  .hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+  .hero-ctas .btn { padding: 14px 24px; }
+  .checklist {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    font-size: 0.85rem;
+    color: var(--muted-2);
+  }
+  .checklist span { display: inline-flex; align-items: center; gap: 7px; }
+  .checklist svg { width: 15px; height: 15px; color: var(--green); flex: none; }
+
+  /* ---------- Mock app window ---------- */
+  .mock {
+    position: relative;
+    border-radius: 18px;
+    border: 1px solid var(--line);
+    background: #ffffff;
+    box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.6) inset;
+    overflow: hidden;
+    font-size: 0.8rem;
+  }
+  .mock::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(70% 50% at 72% 0%, rgba(26, 115, 232, 0.07), transparent 70%);
+    pointer-events: none;
+  }
+  .mock-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--line);
+    background: #fbfcff;
+  }
+  .traffic { display: flex; gap: 6px; }
+  .traffic i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+  .traffic i:nth-child(1) { background: #ff5f57; }
+  .traffic i:nth-child(2) { background: #febc2e; }
+  .traffic i:nth-child(3) { background: #28c840; }
+  .mock-title { margin-left: 8px; color: var(--muted-2); font-size: 0.74rem; }
+  .mock-body { display: grid; grid-template-columns: 138px 1fr; min-height: 320px; }
+  .mock-side {
+    border-right: 1px solid var(--line);
+    padding: 14px 10px;
+    background: #f6f8fc;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .mock-side .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 0.72rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mock-side .row svg { width: 13px; height: 13px; flex: none; opacity: .75; }
+  .mock-side .row.active { background: #e8f1fe; color: var(--blue-2); font-weight: 500; }
+  .mock-side .label { font-size: 0.6rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted-2); padding: 12px 9px 4px; }
+  .mock-chat { padding: 16px 16px 14px; display: flex; flex-direction: column; gap: 12px; background: #ffffff; }
+  .bubble {
+    max-width: 92%;
+    padding: 10px 13px;
+    border-radius: 14px;
+    font-size: 0.76rem;
+    line-height: 1.5;
+  }
+  .bubble.user {
+    align-self: flex-end;
+    background: #e8f1fe;
+    color: #123a6b;
+    border: 1px solid rgba(26, 115, 232, 0.18);
+  }
+  .bubble.bot {
+    align-self: flex-start;
+    background: #f5f7fb;
+    border: 1px solid var(--line);
+    color: #2a2f3a;
+  }
+  .bubble .who {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 0.66rem; color: var(--muted-2); margin-bottom: 5px;
+  }
+  .bubble .who svg { width: 12px; height: 12px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .tag {
+    font-size: 0.64rem;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #e6f7ef;
+    color: #0b7a4b;
+    border: 1px solid rgba(15, 157, 88, 0.2);
+  }
+  .tag.blue { background: #e8f1fe; color: #1b5bb5; border-color: rgba(26, 115, 232, 0.2); }
+  .mock-prompt {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: #f3f5fa;
+    color: var(--muted-2);
+    font-size: 0.72rem;
+  }
+  .mock-prompt .plus {
+    width: 20px; height: 20px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: #e6eaf2; color: var(--muted); font-size: 0.85rem; line-height: 1;
+  }
+  .toast {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 13px;
+    border-radius: 12px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    box-shadow: 0 16px 40px rgba(16, 24, 40, 0.16);
+    font-size: 0.7rem;
+    color: var(--text);
+    z-index: 2;
+    animation: toastIn .8s .9s both cubic-bezier(.2,.8,.2,1);
+  }
+  .toast .ico {
+    width: 24px; height: 24px; border-radius: 7px;
+    display: grid; place-items: center;
+    background: #e6f7ef;
+    color: var(--green);
+  }
+  .toast .ico svg { width: 14px; height: 14px; }
+  .toast small { display: block; color: var(--muted-2); font-size: 0.62rem; }
+  @keyframes toastIn {
+    from { opacity: 0; transform: translateY(14px) scale(.96); }
+    to { opacity: 1; transform: none; }
+  }
+
+  /* ---------- Sections ---------- */
+  section { padding: 76px 0; position: relative; }
+  .section-head { max-width: 680px; margin: 0 auto 46px; text-align: center; }
+  .eyebrow {
+    display: inline-block;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--blue);
+    margin-bottom: 14px;
+  }
+  h2 {
+    font-size: clamp(1.7rem, 3.2vw, 2.35rem);
+    line-height: 1.16;
+    letter-spacing: -0.03em;
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  .section-head p { color: var(--muted); font-size: 1.02rem; }
+
+  /* comparison */
+  .compare {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+  .compare-card {
+    border-radius: var(--radius);
+    padding: 30px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+  }
+  .compare-card.native {
+    background:
+      radial-gradient(90% 120% at 100% 0%, rgba(26, 115, 232, 0.09), transparent 60%),
+      var(--panel);
+    border-color: rgba(26, 115, 232, 0.28);
+    box-shadow: 0 14px 40px rgba(26, 115, 232, 0.1);
+  }
+  .compare-card h3 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 1.08rem;
+    font-weight: 600;
+    margin-bottom: 20px;
+  }
+  .compare-card h3 .badge {
+    font-size: 0.66rem;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #eef1f7;
+    color: var(--muted);
+    letter-spacing: .02em;
+  }
+  .compare-card.native h3 .badge { background: #e8f1fe; color: #1b5bb5; }
+  .compare-list { list-style: none; display: flex; flex-direction: column; gap: 13px; }
+  .compare-list li {
+    display: flex;
+    gap: 11px;
+    align-items: flex-start;
+    font-size: 0.93rem;
+    color: var(--muted);
+  }
+  .compare-list li strong { color: var(--text); font-weight: 500; }
+  .compare-list svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+  .compare-list .yes { color: var(--green); }
+  .compare-list .no { color: #9aa0ae; }
+
+  /* features */
+  .features {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+  }
+  .feature {
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, #ffffff, #fbfcff);
+    box-shadow: var(--shadow-sm);
+    padding: 26px 24px;
+    transition: transform .22s ease, border-color .22s ease, box-shadow .22s ease;
+  }
+  .feature:hover {
+    transform: translateY(-4px);
+    border-color: rgba(26, 115, 232, 0.3);
+    box-shadow: 0 18px 40px rgba(26, 115, 232, 0.12);
+  }
+  .feature .ico {
+    width: 44px; height: 44px;
+    border-radius: 13px;
+    display: grid; place-items: center;
+    background: #e8f1fe;
+    border: 1px solid rgba(26, 115, 232, 0.18);
+    color: var(--blue);
+    margin-bottom: 18px;
+  }
+  .feature .ico svg { width: 22px; height: 22px; }
+  .feature h3 { font-size: 1.02rem; font-weight: 600; margin-bottom: 8px; letter-spacing: -0.01em; }
+  .feature p { font-size: 0.9rem; color: var(--muted); }
+
+  /* steps */
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+    counter-reset: step;
+  }
+  .step {
+    position: relative;
+    padding: 30px 24px 26px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+    counter-increment: step;
+  }
+  .step::before {
+    content: "0" counter(step);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--blue);
+    letter-spacing: .1em;
+    display: block;
+    margin-bottom: 14px;
+  }
+  .step h3 { font-size: 1.04rem; margin-bottom: 8px; font-weight: 600; }
+  .step p { font-size: 0.9rem; color: var(--muted); }
+
+  /* privacy */
+  .privacy {
+    border-radius: 28px;
+    border: 1px solid var(--line);
+    background:
+      radial-gradient(80% 130% at 0% 0%, rgba(138, 63, 209, 0.08), transparent 60%),
+      linear-gradient(180deg, #ffffff, #f4f7fd);
+    box-shadow: var(--shadow-md);
+    padding: 56px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 48px;
+    align-items: center;
+  }
+  .privacy h2 { margin-bottom: 16px; }
+  .privacy p.lead { color: var(--muted); margin-bottom: 26px; }
+  .privacy-list { list-style: none; display: flex; flex-direction: column; gap: 18px; }
+  .privacy-list li { display: flex; gap: 14px; align-items: flex-start; }
+  .privacy-list .ico {
+    width: 36px; height: 36px; flex: none;
+    border-radius: 10px;
+    display: grid; place-items: center;
+    background: #e6f7ef;
+    border: 1px solid rgba(15, 157, 88, 0.2);
+    color: var(--green);
+  }
+  .privacy-list .ico svg { width: 18px; height: 18px; }
+  .privacy-list h3 { font-size: 0.98rem; font-weight: 600; margin-bottom: 2px; }
+  .privacy-list p { font-size: 0.88rem; color: var(--muted); }
+  .lock-card {
+    border-radius: 20px;
+    border: 1px solid var(--line);
+    background: #ffffff;
+    box-shadow: var(--shadow-md);
+    padding: 28px;
+  }
+  .lock-card .big {
+    width: 54px; height: 54px; border-radius: 16px;
+    display: grid; place-items: center;
+    background: #f3eefc;
+    border: 1px solid rgba(138, 63, 209, 0.18);
+    color: var(--violet);
+    margin-bottom: 18px;
+  }
+  .lock-card .big svg { width: 28px; height: 28px; }
+  .lock-card h3 { font-size: 1.05rem; margin-bottom: 6px; }
+  .lock-card p { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
+  .lock-card .line-item {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px;
+    padding: 11px 0;
+    border-top: 1px solid var(--line);
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+  .lock-card .line-item b { color: var(--green); font-weight: 600; font-size: 0.82rem; text-align: right; }
+
+  /* faq */
+  .faq { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+  details {
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+    padding: 0 22px;
+    transition: background .2s ease, border-color .2s ease;
+  }
+  details[open] { background: #ffffff; border-color: rgba(26, 115, 232, 0.25); }
+  summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 18px 0;
+    font-size: 0.98rem;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary .chev { transition: transform .22s ease; color: var(--muted); flex: none; }
+  summary .chev svg { width: 18px; height: 18px; display: block; }
+  details[open] summary .chev { transform: rotate(180deg); }
+  details p { padding: 0 0 20px; color: var(--muted); font-size: 0.92rem; }
+
+  /* final cta */
+  .final {
+    text-align: center;
+    border-radius: 28px;
+    border: 1px solid rgba(26, 115, 232, 0.22);
+    background:
+      radial-gradient(60% 120% at 50% 0%, rgba(26, 115, 232, 0.14), transparent 65%),
+      linear-gradient(180deg, #eef4ff, #ffffff);
+    box-shadow: var(--shadow-md);
+    padding: 64px 32px;
+  }
+  .final h2 { margin-bottom: 14px; }
+  .final p { color: var(--muted); max-width: 520px; margin: 0 auto 30px; }
+  .final .hero-ctas { justify-content: center; margin-bottom: 14px; }
+  .final small { color: var(--muted-2); font-size: 0.8rem; }
+
+  /* linux install modal */
+  .dl-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(16, 24, 40, 0.45);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .dl-modal-backdrop.open { display: flex; }
+  .dl-modal {
+    width: 100%;
+    max-width: 560px;
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-radius: 22px;
+    box-shadow: var(--shadow-lg);
+    padding: 28px;
+    text-align: left;
+  }
+  .dl-modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 12px;
+  }
+  .dl-modal-head h3 { font-size: 1.2rem; font-weight: 600; letter-spacing: -0.015em; }
+  .dl-modal-close {
+    width: 34px; height: 34px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 1.1rem;
+    line-height: 1;
+    display: grid; place-items: center;
+  }
+  .dl-modal-close:hover { background: #e8eef9; color: var(--text); }
+  .dl-modal p { color: var(--muted); font-size: 0.92rem; margin-bottom: 16px; }
+  .dl-cmd-box {
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 14px;
+    padding: 14px 16px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    overflow-x: auto;
+    margin-bottom: 14px;
+    word-break: break-all;
+  }
+  .dl-modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .dl-modal-note {
+    font-size: 0.82rem;
+    color: var(--muted-2);
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+  }
+  .dl-modal-note a { color: var(--blue); font-weight: 500; text-decoration: underline; }
+
+  /* footer */
+  footer {
+    border-top: 1px solid var(--line);
+    padding: 34px 0 44px;
+    margin-top: 40px;
+    color: var(--muted-2);
+    font-size: 0.84rem;
+    background: rgba(255, 255, 255, 0.5);
+  }
+  .foot-inner { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+  .foot-brand { display: flex; align-items: center; gap: 9px; color: var(--muted); font-weight: 500; }
+  .foot-brand svg { width: 22px; height: 22px; }
+  .foot-links { display: flex; gap: 22px; flex-wrap: wrap; }
+  .foot-links a:hover { color: var(--text); }
+
+  /* reveal */
+  .reveal { opacity: 0; transform: translateY(22px); transition: opacity .65s ease, transform .65s cubic-bezier(.2,.7,.2,1); }
+  .reveal.in { opacity: 1; transform: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .reveal { opacity: 1; transform: none; transition: none; }
+    .toast { animation: none; }
+  }
+
+  /* full capabilities grid */
+  .cat-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin: -18px auto 30px;
+  }
+  .cat-pill {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--muted);
+    font-family: var(--font);
+    font-size: 0.84rem;
+    font-weight: 500;
+    padding: 8px 15px;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    transition: background .18s ease, color .18s ease, border-color .18s ease, transform .18s ease;
+  }
+  .cat-pill:hover {
+    color: var(--text);
+    border-color: var(--line-strong);
+    transform: translateY(-1px);
+  }
+  .cat-pill.active {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: #ffffff;
+    box-shadow: 0 8px 20px rgba(26, 115, 232, 0.24);
+  }
+  .cap-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+  .cap-card {
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+  }
+  .cap-card.is-hidden { display: none; }
+  .cap-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(26, 115, 232, 0.28);
+    box-shadow: 0 14px 32px rgba(26, 115, 232, 0.09);
+  }
+  .cap-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cap-ico {
+    width: 38px; height: 38px;
+    border-radius: 11px;
+    display: grid; place-items: center;
+    background: #eef4ff;
+    border: 1px solid rgba(26, 115, 232, 0.16);
+    color: var(--blue);
+    flex: none;
+  }
+  .cap-ico.violet { background: #f4effd; border-color: rgba(138, 63, 209, 0.18); color: var(--violet); }
+  .cap-ico.green { background: #e8f8ef; border-color: rgba(15, 157, 88, 0.18); color: var(--green); }
+  .cap-ico svg { width: 19px; height: 19px; }
+  .cap-cat {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--muted-2);
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  .cap-card h3 { font-size: 0.98rem; font-weight: 600; letter-spacing: -0.01em; }
+  .cap-card p { font-size: 0.87rem; color: var(--muted); line-height: 1.55; }
+  .cap-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 6px;
+  }
+  .cap-chip {
+    font-size: 0.72rem;
+    color: var(--muted);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    padding: 3px 8px;
+    border-radius: 7px;
+  }
+
+  /* changelog / novidades */
+  .releases {
+    max-width: 860px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    position: relative;
+  }
+  .release-card {
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+    padding: 26px 28px;
+    transition: border-color .2s ease, box-shadow .2s ease;
+  }
+  .release-card.latest {
+    border-color: rgba(26, 115, 232, 0.32);
+    background:
+      radial-gradient(95% 130% at 100% 0%, rgba(26, 115, 232, 0.09), transparent 58%),
+      var(--panel);
+    box-shadow: 0 16px 38px rgba(26, 115, 232, 0.1);
+  }
+  .release-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .release-title-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .release-ver {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: .02em;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: #eef1f7;
+    color: var(--text);
+  }
+  .release-card.latest .release-ver {
+    background: var(--blue);
+    color: #ffffff;
+  }
+  .release-badge {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #e6f7ef;
+    color: #0b7a4b;
+    border: 1px solid rgba(15, 157, 88, 0.22);
+  }
+  .release-card h3 {
+    font-size: 1.06rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin-bottom: 10px;
+  }
+  .release-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .release-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+  .release-list li strong { color: var(--text); font-weight: 500; }
+  .release-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--blue);
+    flex: none;
+    margin-top: 8px;
+  }
+  .release-card.latest .release-dot { background: var(--green); }
+  .releases-note {
+    text-align: center;
+    margin-top: 22px;
+    font-size: 0.85rem;
+    color: var(--muted-2);
+  }
+
+  /* responsive */
+  @media (max-width: 940px) {
+    .hero { padding-top: 56px; }
+    .hero-grid { grid-template-columns: 1fr; gap: 44px; }
+    .hero-copy { text-align: center; }
+    .lede { margin-left: auto; margin-right: auto; }
+    .hero-ctas, .checklist { justify-content: center; }
+    .mock { max-width: 560px; margin: 0 auto; }
+    .features, .cap-grid { grid-template-columns: repeat(2, 1fr); }
+    .privacy { grid-template-columns: 1fr; padding: 40px 28px; gap: 32px; }
+    .nav-links { display: none; }
+    .menu-toggle { display: inline-flex; }
+  }
+  @media (max-width: 640px) {
+    .wrap { padding: 0 18px; }
+    section { padding: 58px 0; }
+    .compare { grid-template-columns: 1fr; }
+    .features, .cap-grid { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: 1fr; }
+    .release-card { padding: 22px 20px; }
+    .mock-body { grid-template-columns: 108px 1fr; }
+    .mock-side .row { font-size: 0.66rem; }
+    .toast { display: none; }
+    .final { padding: 46px 22px; }
+    .nav .btn-label { display: none; }
+    .nav .btn { padding: 9px 10px; }
+    .foot-inner { flex-direction: column; align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ================= NAV ================= -->
+<header class="nav" id="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="lg" x1="0" y1="0" x2="24" y2="24">
+            <stop offset="0" stop-color="#1a73e8"/>
+            <stop offset="0.55" stop-color="#8a3fd1"/>
+            <stop offset="1" stop-color="#0f9d58"/>
+          </linearGradient>
+        </defs>
+        <path d="M12 2.2c.5 4.6 3.4 7.5 8 8-4.6.5-7.5 3.4-8 8-.5-4.6-3.4-7.5-8-8 4.6-.5 7.5-3.4 8-8Z" fill="url(#lg)"/>
+        <path d="M19 15.4c.26 2.36 1.74 3.84 4.1 4.1-2.36.26-3.84 1.74-4.1 4.1-.26-2.36-1.74-3.84-4.1-4.1 2.36-.26 3.84-1.74 4.1-4.1Z" fill="url(#lg)" opacity=".7"/>
+      </svg>
+      <span>Gemini Desktop</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Navegação">
+      <a href="#vantagens">Vantagens</a>
+      <a href="#funcionalidades">Funcionalidades</a>
+      <a href="#novidades">Novidades</a>
+      <a href="#como-funciona">Como funciona</a>
+      <a href="#privacidade">Privacidade</a>
+      <a href="#duvidas">Dúvidas</a>
+    </nav>
+
+    <div style="display:flex;align-items:center;gap:10px">
+      <a class="btn btn-primary" href="#baixar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+        </svg>
+        <span class="btn-label">Baixar</span>
+      </a>
+      <button class="menu-toggle" id="menuToggle" aria-label="Abrir menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- ================= HERO ================= -->
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <span class="pill"><span class="dot"></span> Agora instalado no seu computador</span>
+        <h1>O seu assistente de IA,<br><span class="grad">morando no seu computador.</span></h1>
+        <p class="lede">
+          Converse como sempre. A diferença é que ele abre os seus arquivos, organiza as suas pastas,
+          salva o que você precisa e avisa quando termina — sem precisar de aba de navegador nem de
+          ficar copiando e colando coisa de um lado para o outro.
+        </p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="https://gemini.stivetec.com/install.sh" download="install.sh" data-linux-download>
+            Baixar para Linux
+          </a>
+          <a class="btn btn-ghost" href="https://gemini.stivetec.com/GeminiDesktop-Setup-0.5.13.exe" download="GeminiDesktop-Setup-0.5.13.exe">Baixar para Windows</a>
+        </div>
+        <div class="checklist">
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> Sem instalar nada complicado</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> Usa a sua conta do Google</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> Sem propaganda</span>
+        </div>
+      </div>
+
+      <!-- Mock do app -->
+      <div class="mock reveal" aria-hidden="true">
+        <div class="mock-bar">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <span class="mock-title">Gemini Desktop</span>
+        </div>
+        <div class="mock-body">
+          <div class="mock-side">
+            <div class="row active">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+              Nova conversa
+            </div>
+            <div class="row">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg>
+              Biblioteca
+            </div>
+            <div class="label">Recentes</div>
+            <div class="row">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              Fotos das férias
+            </div>
+            <div class="row">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              Planilha de gastos
+            </div>
+            <div class="row">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              Currículo novo
+            </div>
+          </div>
+          <div class="mock-chat">
+            <div class="bubble user">
+              <div class="who">Você</div>
+              Separa as fotos da pasta Downloads em Viagens, Família e Trabalho.
+            </div>
+            <div class="bubble bot">
+              <div class="who">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M12 2.2c.5 4.6 3.4 7.5 8 8-4.6.5-7.5 3.4-8 8-.5-4.6-3.4-7.5-8-8 4.6-.5 7.5-3.4 8-8Z" fill="#1a73e8"/></svg>
+                Gemini
+              </div>
+              Pronto! Separei as 128 fotos em três pastas e deixei tudo dentro de <b>Downloads</b>. Também criei um resumo em PDF.
+              <div class="tags">
+                <span class="tag">128 fotos organizadas</span>
+                <span class="tag blue">resumo.pdf em Downloads</span>
+              </div>
+            </div>
+            <div class="mock-prompt">
+              <span class="plus">+</span>
+              Peça alguma coisa…
+              <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+                <span style="font-size:.62rem">Rápido</span>
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="toast">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+          <div>
+            Tarefa concluída
+            <small>Os arquivos já estão no seu computador</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= COMPARAÇÃO ================= -->
+  <section id="vantagens">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <span class="eyebrow">A diferença</span>
+        <h2>Um app de verdade, não mais uma aba aberta.</h2>
+        <p>
+          No navegador, a IA conversa com você. No seu computador, ela também <b>faz</b> as coisas —
+          porque está no mesmo lugar onde estão os seus arquivos.
+        </p>
+      </div>
+
+      <div class="compare">
+        <div class="compare-card reveal">
+          <h3>
+            <span class="badge">No navegador</span>
+            Fica só na conversa
+          </h3>
+          <ul class="compare-list">
+            <li>
+              <svg class="no" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+              <span>Você precisa <strong>procurar, baixar e anexar</strong> cada arquivo na mão.</span>
+            </li>
+            <li>
+              <svg class="no" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+              <span>Some quando você fecha a aba e perde o fio da conversa.</span>
+            </li>
+            <li>
+              <svg class="no" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+              <span>O resultado fica na tela — salvar e guardar no lugar certo é com você.</span>
+            </li>
+            <li>
+              <svg class="no" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+              <span>Não avisa quando termina: você fica olhando a tela esperando.</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="compare-card native reveal">
+          <h3>
+            <span class="badge">No seu computador</span>
+            Faz parte do seu dia
+          </h3>
+          <ul class="compare-list">
+            <li>
+              <svg class="yes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              <span>Ele <strong>abre, lê e organiza</strong> as suas pastas direto, com a sua permissão.</span>
+            </li>
+            <li>
+              <svg class="yes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              <span>As conversas <strong>ficam salvas</strong>: feche e volte de onde parou.</span>
+            </li>
+            <li>
+              <svg class="yes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              <span>O resultado já é entregue <strong>na sua pasta</strong> — PDF, imagem ou documento.</span>
+            </li>
+            <li>
+              <svg class="yes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              <span>Um <strong>aviso no computador</strong> quando termina. Você faz outra coisa enquanto isso.</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= VANTAGENS NATIVAS ================= -->
+  <section>
+    <div class="wrap">
+      <div class="section-head reveal">
+        <span class="eyebrow">Por que rodar no computador</span>
+        <h2>Ele trabalha junto com você — e com os seus arquivos.</h2>
+        <p>Nada de copiar daqui, colar ali. As coisas acontecem onde você já trabalha.</p>
+      </div>
+
+      <div class="features">
+        <article class="feature reveal">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></div>
+          <h3>Mexe nas suas pastas</h3>
+          <p>Escolha uma pasta e peça. Ele lê, separa, renomeia e guarda os arquivos no lugar certo — sempre pedindo a sua permissão.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v5h5"/></svg></div>
+          <h3>Traz os arquivos para dentro</h3>
+          <p>Arraste um arquivo para a conversa ou aperte Ctrl+V para colar um print. Simples assim, do jeito que você já faz.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
+          <h3>Salva onde você acha</h3>
+          <p>Pediu em PDF? Ele gera e guarda na sua pasta de Downloads, com o nome certo. Sem caçar arquivo perdido.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21a2 2 0 0 0 4 0"/></svg></div>
+          <h3>Avisa quando termina</h3>
+          <p>Enquanto ele trabalha, você faz outra coisa. O computador avisa na hora que a resposta fica pronta.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M5 3h9l5 5v13H5Z"/><path d="M9 13h6M9 17h4"/></svg></div>
+          <h3>Entrega pronto para usar</h3>
+          <p>Quando o resultado é um arquivo, ele abre direto no programa certo do seu computador. Um clique e pronto.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8Z"/></svg></div>
+          <h3>Rápido e leve</h3>
+          <p>Uma janela só sua, que abre na hora. Nada de várias abas, nada de esperar o navegador carregar tudo de novo.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= TODAS AS FUNCIONALIDADES ================= -->
+  <section id="funcionalidades">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <span class="eyebrow">Tudo o que já vem pronto</span>
+        <h2>Um assistente completo — do dia a dia à automação avançada.</h2>
+        <p>
+          Organize pastas, controle seu navegador, agende rotinas na bandeja e converse com seu computador pelo Telegram.
+        </p>
+      </div>
+
+      <div class="cat-pills reveal" role="tablist" aria-label="Filtrar funcionalidades">
+        <button type="button" class="cat-pill active" data-cat="all">Todas (12)</button>
+        <button type="button" class="cat-pill" data-cat="arquivos">Arquivos &amp; Chat</button>
+        <button type="button" class="cat-pill" data-cat="automacao">Navegador &amp; Agendamentos</button>
+        <button type="button" class="cat-pill" data-cat="remoto">Telegram &amp; Controle</button>
+        <button type="button" class="cat-pill" data-cat="sistema">Sistema &amp; Dev</button>
+      </div>
+
+      <div class="cap-grid">
+        <article class="cap-card reveal" data-cat="arquivos">
+          <div class="cap-top">
+            <span class="cap-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></span>
+            <span class="cap-cat">Arquivos &amp; Chat</span>
+          </div>
+          <h3>Pastas e Artefatos</h3>
+          <p>Escolha qualquer pasta do computador (ou um espaço temporário) e veja todos os arquivos gerados reunidos em uma barra dedicada, com visualizador interno e opção de abrir no app padrão ou revelar na pasta.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Pasta por conversa</span>
+            <span class="cap-chip">Abrir / copiar caminho</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="arquivos">
+          <div class="cap-top">
+            <span class="cap-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg></span>
+            <span class="cap-cat">Arquivos &amp; Chat</span>
+          </div>
+          <h3>Arrastar, Colar Prints e PDF</h3>
+          <p>Arraste documentos direto para a conversa, cole capturas de tela da área de transferência com Ctrl+V e exporte respostas formatadas para PDF em 1 clique — com tabelas e blocos de código preservados.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Ctrl+V para prints</span>
+            <span class="cap-chip">Exportação PDF</span>
+            <span class="cap-chip">Tabelas &amp; Diff</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="arquivos">
+          <div class="cap-top">
+            <span class="cap-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/></svg></span>
+            <span class="cap-cat">Arquivos &amp; Chat</span>
+          </div>
+          <h3>Busca Rápida e Organização</h3>
+          <p>Abra o Command Center com Ctrl+K para buscar em todas as conversas e comandos, organize chats em pastas personalizadas, acompanhe raciocínio, plano de ação e lista de tarefas em tempo real.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Ctrl+K</span>
+            <span class="cap-chip">Pastas de conversas</span>
+            <span class="cap-chip">To-do &amp; Plano</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="automacao">
+          <div class="cap-top">
+            <span class="cap-ico violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M3 9h18M8 20h8M12 18v2"/></svg></span>
+            <span class="cap-cat">Navegador</span>
+          </div>
+          <h3>Automação Real do Navegador</h3>
+          <p>Com a ponte nativa integrada e assistente de instalação da extensão, o app navega em sites usando suas abas reais, exibe screenshots direto no chat e pede aprovação antes de cliques sensíveis.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Extensão guiada</span>
+            <span class="cap-chip">Prints no chat</span>
+            <span class="cap-chip">Aprovação visual</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="automacao">
+          <div class="cap-top">
+            <span class="cap-ico violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg></span>
+            <span class="cap-cat">Agendamentos</span>
+          </div>
+          <h3>Tarefas Agendadas em 2º Plano</h3>
+          <p>Programe execuções únicas ou recorrentes (por intervalo, horário diário, semanal ou expressão cron). Elas rodam mesmo com o app minimizado na bandeja e guardam histórico completo com link para a conversa.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Cron &amp; intervalos</span>
+            <span class="cap-chip">Execução única</span>
+            <span class="cap-chip">Histórico de runs</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="automacao">
+          <div class="cap-top">
+            <span class="cap-ico violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 5.3 5.9.8-4.2 4.1 1 5.8L12 16.3 6.7 19l1-5.8L3.5 9.1l5.9-.8L12 3Z"/></svg></span>
+            <span class="cap-cat">Extensível</span>
+          </div>
+          <h3>Prompts Salvos, Skills e MCPs</h3>
+          <p>Salve seus prompts mais usados para chamar rapidamente com /, gerencie servidores MCP direto nas configurações e aproveite Skills globais ou específicas do projeto sem editar arquivos na mão.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Atalho /</span>
+            <span class="cap-chip">Servidores MCP</span>
+            <span class="cap-chip">Skills</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="remoto">
+          <div class="cap-top">
+            <span class="cap-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 4-3 15-5-4-3 3v-5l8-7-10 6-5-2 18-6Z"/></svg></span>
+            <span class="cap-cat">Acesso Remoto</span>
+          </div>
+          <h3>Bot do Telegram Completo</h3>
+          <p>Converse com o seu computador pelo celular sem abrir portas nem configurar servidor. Envie mensagens, fotos e documentos, troque de pasta ou conversa, receba screenshots e resumos de tarefas agendadas.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Código único /vincular</span>
+            <span class="cap-chip">Fotos &amp; arquivos</span>
+            <span class="cap-chip">Sem IP público</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="remoto">
+          <div class="cap-top">
+            <span class="cap-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg></span>
+            <span class="cap-cat">Segurança</span>
+          </div>
+          <h3>3 Modos de Autonomia e Botões Inline</h3>
+          <p>Escolha entre Perguntar antes, Automático ou Total — por conversa ou globalmente. Quando uma ferramenta precisa de confirmação, você aprova ou nega tanto na tela do PC quanto direto nos botões do Telegram.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Ask / Full / Total</span>
+            <span class="cap-chip">Allowlist de chats</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="remoto">
+          <div class="cap-top">
+            <span class="cap-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10"/><path d="M2 17h20v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-2Z"/></svg></span>
+            <span class="cap-cat">Comandos Remotos</span>
+          </div>
+          <h3>Controle Total por Comandos</h3>
+          <p>Gerencie o app à distância com comandos práticos: inicie novas conversas (/nova), alterne sessões (/conversas), mude de pasta (/workspaces), confira status (/status), liste agendamentos (/tarefas) ou cancele (/cancelar).</p>
+          <div class="cap-chips">
+            <span class="cap-chip">/nova · /conversas</span>
+            <span class="cap-chip">/workspaces · /modo</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="sistema">
+          <div class="cap-top">
+            <span class="cap-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8M15 9h3"/></svg></span>
+            <span class="cap-cat">Sistema</span>
+          </div>
+          <h3>Bandeja, Temas e Continuidade</h3>
+          <p>Alterne entre tema claro e escuro, feche a janela sem encerrar o serviço na bandeja do sistema (System Tray), evite janelas duplicadas com instância única e retome sessões automaticamente após reiniciar.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">System Tray</span>
+            <span class="cap-chip">Tema claro/escuro</span>
+            <span class="cap-chip">Auto-recuperação</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="sistema">
+          <div class="cap-top">
+            <span class="cap-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></span>
+            <span class="cap-cat">Atualizações</span>
+          </div>
+          <h3>Update Automático e Instalador Leve</h3>
+          <p>Receba novas versões direto no app com validação SHA-256 e rollback seguro. No Windows, o instalador per-user dispensa senha de administrador e prepara o WebView2 automaticamente; no Linux, um script cria atalhos e PATH.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Check SHA-256</span>
+            <span class="cap-chip">Windows sem UAC</span>
+            <span class="cap-chip">Rollback seguro</span>
+          </div>
+        </article>
+
+        <article class="cap-card reveal" data-cat="sistema">
+          <div class="cap-top">
+            <span class="cap-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9-3 3 3 3M16 9l3 3-3 3M13 7l-2 10"/></svg></span>
+            <span class="cap-cat">Modo Dev</span>
+          </div>
+          <h3>Ferramentas de Desenvolvedor</h3>
+          <p>Para quem desenvolve projetos: visualize arquivos alterados no Git e o diff linha a linha, abra o workspace direto no VS Code, edite GEMINI.md e AGENTS.md na interface e consulte logs rotativos com diagnóstico completo.</p>
+          <div class="cap-chips">
+            <span class="cap-chip">Git &amp; Diff</span>
+            <span class="cap-chip">GEMINI.md / AGENTS.md</span>
+            <span class="cap-chip">Logs rotativos</span>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= NOVIDADES ================= -->
+  <section id="novidades">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <span class="eyebrow">Novidades</span>
+        <h2>Evolução contínua, direto no seu app.</h2>
+        <p>
+          Acompanhe tudo o que já chegou ao Gemini Desktop. Novas versões são entregues automaticamente dentro do próprio aplicativo.
+        </p>
+      </div>
+
+      <div class="releases">
+        <!-- NOVA_VERSAO_AQUI: adicione novas versões sempre no topo desta lista -->
+        <article class="release-card latest reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.13</span>
+              <span class="release-badge">Versão atual</span>
+            </div>
+          </div>
+          <h3>Integração Nativa de Conta no Linux e Melhorias de Login</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Detecção nativa da conta Google no Linux:</strong> integração direta com o chaveiro do sistema (GNOME Keyring / KWallet) para reconhecer automaticamente a conta conectada ao agente sem depender de configurações extras.</span></li>
+            <li><span class="release-dot"></span><span><strong>Fluxo de entrada mais ágil:</strong> atualização imediata do perfil exibido na barra lateral logo após concluir o login no navegador.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.12</span>
+            </div>
+          </div>
+          <h3>Exportação em Massa (.zip) e Quebras de Linha no Telegram Corrigidas</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Exportação completa do histórico:</strong> novo botão em <em>Configurações → Geral → Backup do Histórico</em> para gerar um pacote <code>.zip</code> em Downloads com todas as conversas em Markdown legível e JSON estruturado.</span></li>
+            <li><span class="release-dot"></span><span><strong>Formatação de quebras de linha no Telegram:</strong> normalização automática de sequências literais <code>\n</code> fora de blocos de código em mensagens e legendas enviadas via MCP ou API local.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.11</span>
+            </div>
+          </div>
+          <h3>Bot do Telegram Avançado (Progresso ao Vivo, Fila, Comandos e Browser)</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Acompanhamento em tempo real e HTML seguro:</strong> mensagens atualizadas ao vivo via <code>editMessageText</code> mostrando a ferramenta ativa, prévia em streaming, formatação HTML segura com fallback e envio agrupado de álbuns via <code>sendMediaGroup</code>.</span></li>
+            <li><span class="release-dot"></span><span><strong>Novos comandos e menu oficial:</strong> menu interativo no botão <code>/</code> e comandos <code>/modelo</code> (troca de modelo por chat), <code>/artefatos</code> (download rápido de arquivos da conversa) e <code>/exportar</code> (resposta em PDF).</span></li>
+            <li><span class="release-dot"></span><span><strong>Aprovações do navegador, fila e respostas citadas:</strong> pedidos de permissão do Browser Bridge vão direto para o Telegram com botões inline; prompts enviados enquanto o agente está ocupado entram na fila (até 5) e respostas a mensagens (<code>reply</code>) preservam o contexto citado e mídia.</span></li>
+            <li><span class="release-dot"></span><span><strong>Painel por chat e limpeza de anexos:</strong> botão de teste, modo de execução e workspace configuráveis por chat na interface, além de limpeza automática de anexos com mais de 7 dias.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.10</span>
+            </div>
+          </div>
+          <h3>Digitação Leve em Conversas Longas e Retomada de Sessão Protegida</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Desempenho em conversas extensas:</strong> digitação isolada da renderização do histórico, memoização de mensagens/Markdown, carregamento progressivo de mensagens antigas (80 mais recentes + botão para expandir) e renderização otimizada em streaming.</span></li>
+            <li><span class="release-dot"></span><span><strong>Retomada de sessão sem replay duplicado:</strong> proteção ao reabrir ou trocar de conversa após reiniciar para evitar que mensagens antigas de <code>session/load</code> invadam o turno ativo ou embaralhem o final do chat.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.9</span>
+            </div>
+          </div>
+          <h3>Tráfego Completo de Mídias no Telegram (Usuário ↔ Assistente)</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Assistente envia mídias direto para o Telegram:</strong> novas ferramentas nativas (<code>telegram_send_media</code>, <code>telegram_send_message</code>, <code>telegram_status</code>) para enviar gráficos, fotos, PDFs, áudios, notas de voz, vídeos e documentos de até 50 MB sob demanda.</span></li>
+            <li><span class="release-dot"></span><span><strong>Entrega automática com deduplicação:</strong> mídias, capturas do navegador e arquivos gerados no turno ou em Tarefas Agendadas são entregues automaticamente no Telegram com fallback inteligente (sem reenvio duplicado).</span></li>
+            <li><span class="release-dot"></span><span><strong>Recebimento completo pelo celular:</strong> suporte a mensagens de voz (<code>.ogg</code>), áudios, vídeos, vídeo-mensagens, GIFs, figurinhas, documentos e agrupamento automático de álbuns em um único turno.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.8</span>
+            </div>
+          </div>
+          <h3>Tarefas Agendadas, Acesso Remoto pelo Telegram e Sessões Mais Resilientes</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Tarefas Agendadas em segundo plano:</strong> crie rotinas recorrentes (cron, intervalos, diárias ou semanais) ou execuções únicas que rodam na bandeja do sistema, com histórico completo e acesso direto à conversa gerada.</span></li>
+            <li><span class="release-dot"></span><span><strong>Bot do Telegram integrado:</strong> controle o app pelo celular sem abrir portas no roteador — pareamento seguro via código único (<code>/vincular</code>), troca de conversas/pastas/modos, envio de fotos e documentos, botões de aprovação inline e retorno de screenshots do navegador.</span></li>
+            <li><span class="release-dot"></span><span><strong>Recuperação automática de sessão:</strong> ao reiniciar o app ou alternar entre execuções no desktop, agendador e Telegram, sessões anteriores retomam o contexto automaticamente sem erros de sessão não encontrada.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.6</span>
+            </div>
+          </div>
+          <h3>Novo Instalador Windows Leve (NSIS)</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Instalador Windows NSIS leve:</strong> instalação por usuário sem pedir senha de administrador (UAC), desinstalador limpo e detecção/instalação automática do WebView2 quando necessário.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.5</span>
+            </div>
+          </div>
+          <h3>Onboarding Guiado, Níveis de Autonomia e Aba Desenvolvedor</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Login integrado do agente:</strong> fluxo simples na primeira abertura para conectar sua conta Google sem terminal.</span></li>
+            <li><span class="release-dot"></span><span><strong>Três modos de execução:</strong> alterne rapidamente entre <em>Perguntar</em>, <em>Automático</em> e <em>Total</em> conforme a tarefa.</span></li>
+            <li><span class="release-dot"></span><span><strong>Aba Desenvolvedor:</strong> painel de arquivos modificados no Git, visualizador de diff, atalho para abrir no VS Code e editor de <code>GEMINI.md</code> / <code>AGENTS.md</code>.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.1 – v0.5.4</span>
+            </div>
+          </div>
+          <h3>Atualizações Automáticas, Logs e Painel de Artefatos</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Auto-updater in-place:</strong> atualização automática no Linux e no Windows com verificação SHA-256 e rollback em caso de falha.</span></li>
+            <li><span class="release-dot"></span><span><strong>Painel de Artefatos &amp; contexto:</strong> acompanhamento de arquivos gerados na conversa com abertura direta no programa padrão ou pasta do sistema.</span></li>
+            <li><span class="release-dot"></span><span><strong>Diagnóstico confiável:</strong> logs persistentes com rotação automática e exportação de relatório de diagnóstico.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.5.0</span>
+            </div>
+          </div>
+          <h3>Bandeja do Sistema (System Tray) e Exportação em PDF</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Execução contínua na bandeja:</strong> minimize ao fechar sem interromper tarefas, com bloqueio de instância única e atalho rápido para restaurar a janela.</span></li>
+            <li><span class="release-dot"></span><span><strong>Exportação para PDF e tabelas GFM:</strong> salve respostas ricas e tabelas formatadas diretamente em PDF com 1 clique.</span></li>
+          </ul>
+        </article>
+
+        <article class="release-card reveal">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="release-ver">v0.3.0 – v0.4.1</span>
+            </div>
+          </div>
+          <h3>Navegador Integrado, Command Center e Biblioteca de Prompts</h3>
+          <ul class="release-list">
+            <li><span class="release-dot"></span><span><strong>Browser Bridge nativo:</strong> automação no navegador real com wizard para instalar a extensão, screenshots inline e aprovação interativa.</span></li>
+            <li><span class="release-dot"></span><span><strong>Produtividade instantânea:</strong> Command Center global (<code>Ctrl+K</code>), busca em conversas e biblioteca de prompts salvos (<code>/</code>).</span></li>
+          </ul>
+        </article>
+      </div>
+
+      <p class="releases-note reveal">
+        Este histórico cresce a cada atualização lançada no aplicativo — sem precisar reinstalar manualmente.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= COMO FUNCIONA ================= -->
+  <section id="como-funciona">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <span class="eyebrow">Simples de começar</span>
+        <h2>Instalou, conversou, resolveu.</h2>
+        <p>São três passos. Nenhum deles envolve configuração complicada.</p>
+      </div>
+
+      <div class="steps">
+        <div class="step reveal">
+          <h3>1. Instale o app</h3>
+          <p>Baixe, abra e deixe ele se instalar. O próprio app mostra o que fazer na primeira vez.</p>
+        </div>
+        <div class="step reveal">
+          <h3>2. Entre com a sua conta</h3>
+          <p>Use a mesma conta do Google que você já tem. Nada de criar senha nova ou preencher cadastro.</p>
+        </div>
+        <div class="step reveal">
+          <h3>3. Peça o que precisa</h3>
+          <p>Escolha a pasta, escreva o pedido e pronto. O resultado aparece na conversa e nos seus arquivos.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= PRIVACIDADE ================= -->
+  <section id="privacidade">
+    <div class="wrap">
+      <div class="privacy reveal">
+        <div>
+          <span class="eyebrow">Privacidade</span>
+          <h2>Suas coisas ficam com você.</h2>
+          <p class="lead">
+            O app roda no seu computador: ele só acessa as pastas que você escolher e só faz o que você
+            autorizar, passo a passo.
+          </p>
+
+          <ul class="privacy-list">
+            <li>
+              <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+              <div>
+                <h3>Você manda, ele obedece</h3>
+                <p>Toda ação em arquivo aparece para você aprovar antes. Nada acontece pelas suas costas.</p>
+              </div>
+            </li>
+            <li>
+              <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h18v10H3z"/><path d="M3 10V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4"/><path d="M12 6v14"/></svg></span>
+              <div>
+                <h3>As conversas são suas</h3>
+                <p>Ficam guardadas no seu computador. Você pode apagar qualquer uma quando quiser.</p>
+              </div>
+            </li>
+            <li>
+              <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg></span>
+              <div>
+                <h3>Sem propaganda e sem espiar</h3>
+                <p>Não tem anúncios nem rastreamento do que você faz. O app é uma ferramenta, não uma vitrine.</p>
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="lock-card">
+          <div class="big"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6l-7-3Z"/><path d="M9 12l2 2 4-4"/></svg></div>
+          <h3>Sem letras miúdas</h3>
+          <p>Um resumo do que muda no seu dia a dia:</p>
+          <div class="line-item"><span>Propaganda</span><b>Nenhuma</b></div>
+          <div class="line-item"><span>Acesso às suas pastas</span><b>Só o que você escolher</b></div>
+          <div class="line-item"><span>Ações nos seus arquivos</span><b>Sempre com sua permissão</b></div>
+          <div class="line-item"><span>Onde ficam suas conversas</span><b>No seu computador</b></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= DÚVIDAS ================= -->
+  <section id="duvidas">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <span class="eyebrow">Dúvidas comuns</span>
+        <h2>O que costumam perguntar.</h2>
+      </div>
+
+      <div class="faq">
+        <details class="reveal">
+          <summary>
+            Preciso saber usar computador avançado?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>Não. Se você sabe usar o WhatsApp ou abrir uma pasta, sabe usar o app. É só escrever o que você precisa, como faria para uma pessoa.</p>
+        </details>
+
+        <details class="reveal">
+          <summary>
+            O app pode apagar meus arquivos sozinho?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>Não. Antes de mexer em qualquer arquivo, ele mostra o que pretende fazer e espera você aprovar. E só enxerga a pasta que você escolher.</p>
+        </details>
+
+        <details class="reveal">
+          <summary>
+            Funciona no Windows e no Linux?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>Sim. Tem versão para Windows e para Linux. A instalação é igual à de qualquer programa: baixar, abrir e seguir o que aparece na tela.</p>
+        </details>
+
+        <details class="reveal">
+          <summary>
+            Preciso pagar algo separado?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>O app usa a conta do Google que você já tem. Não existe cobrança à parte nem cadastro novo para começar a usar.</p>
+        </details>
+
+        <details class="reveal">
+          <summary>
+            E se eu fechar sem querer?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>Nada se perde. O app continua discreto na bandeja do sistema e todas as conversas ficam salvas no computador para você retomar de onde parou.</p>
+        </details>
+
+        <details class="reveal">
+          <summary>
+            Posso agendar rotinas ou controlar pelo celular?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>Sim. Nas configurações você pode criar Tarefas Agendadas (únicas ou recorrentes) e vincular o seu Bot do Telegram usando um código único — enviando comandos, arquivos e aprovações direto do celular.</p>
+        </details>
+
+        <details class="reveal">
+          <summary>
+            Como recebo as novidades de cada versão?
+            <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <p>O Gemini Desktop verifica e instala atualizações direto dentro do aplicativo (com validação criptográfica SHA-256), trazendo recursos novos sem você precisar baixar tudo do zero.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= CTA FINAL ================= -->
+  <section id="baixar" style="padding-top: 20px;">
+    <div class="wrap">
+      <div class="final reveal">
+        <h2>Seu computador, agora com quem entende você.</h2>
+        <p>Instale o Gemini Desktop e comece a pedir em vez de fazer tudo na mão.</p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="https://gemini.stivetec.com/install.sh" download="install.sh" data-linux-download>Baixar para Linux</a>
+          <a class="btn btn-ghost" href="https://gemini.stivetec.com/GeminiDesktop-Setup-0.5.13.exe" download="GeminiDesktop-Setup-0.5.13.exe">Baixar para Windows</a>
+        </div>
+        <small>Gratuito para começar · Usa a sua conta do Google · Windows e Linux</small>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="dl-modal-backdrop" id="linuxModal" role="dialog" aria-modal="true" aria-labelledby="linuxModalTitle">
+  <div class="dl-modal">
+    <div class="dl-modal-head">
+      <h3 id="linuxModalTitle">Instalar no Linux</h3>
+      <button type="button" class="dl-modal-close" id="linuxModalClose" aria-label="Fechar">×</button>
+    </div>
+    <p>O instalador <strong>install.sh</strong> foi baixado. Para instalar com atalho no menu e atualizações automáticas, abra o Terminal e cole o comando abaixo:</p>
+    <div class="dl-cmd-box" id="linuxInstallCmd">curl -fsSL https://gemini.stivetec.com/install.sh | bash -s -- --download --url https://gemini.stivetec.com</div>
+    <div class="dl-modal-actions">
+      <button type="button" class="btn btn-primary" id="copyLinuxCmd">Copiar comando</button>
+      <a class="btn btn-ghost" id="linuxDirectBin" href="https://gemini.stivetec.com/install.sh" download="install.sh">Baixar novamente (install.sh)</a>
+    </div>
+    <div class="dl-modal-note">
+      Se preferir rodar o arquivo já baixado: <code>bash ~/Downloads/install.sh --download --url https://gemini.stivetec.com</code>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap foot-inner">
+    <div class="foot-brand">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 2.2c.5 4.6 3.4 7.5 8 8-4.6.5-7.5 3.4-8 8-.5-4.6-3.4-7.5-8-8 4.6-.5 7.5-3.4 8-8Z" fill="url(#lg)"/>
+      </svg>
+      <span>Gemini Desktop</span>
+    </div>
+    <div class="foot-links">
+      <a href="#vantagens">Vantagens</a>
+      <a href="#funcionalidades">Funcionalidades</a>
+      <a href="#novidades">Novidades</a>
+      <a href="#como-funciona">Como funciona</a>
+      <a href="#privacidade">Privacidade</a>
+      <a href="#duvidas">Dúvidas</a>
+    </div>
+    <span>© 2026 Gemini Desktop · Feito para o seu computador</span>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var nav = document.getElementById('nav');
+    var onScroll = function () {
+      nav.classList.toggle('scrolled', window.scrollY > 8);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+
+    var toggle = document.getElementById('menuToggle');
+    var links = document.querySelector('.nav-links');
+    toggle.addEventListener('click', function () {
+      var open = links.style.display === 'flex';
+      links.style.display = open ? '' : 'flex';
+      links.style.position = 'absolute';
+      links.style.flexDirection = 'column';
+      links.style.top = '68px';
+      links.style.left = '0';
+      links.style.right = '0';
+      links.style.padding = '18px 24px';
+      links.style.background = '#ffffff';
+      links.style.borderBottom = '1px solid var(--line)';
+      links.style.boxShadow = '0 12px 24px rgba(16,24,40,.08)';
+      links.style.gap = '16px';
+      toggle.setAttribute('aria-expanded', String(!open));
+    });
+
+    document.querySelectorAll('.nav-links a, .foot-links a').forEach(function (a) {
+      a.addEventListener('click', function () {
+        if (window.innerWidth <= 940) links.style.display = '';
+      });
+    });
+
+    var reveals = document.querySelectorAll('.reveal');
+    if ('IntersectionObserver' in window) {
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('in');
+            io.unobserve(entry.target);
+          }
+        });
+      }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
+      reveals.forEach(function (el) { io.observe(el); });
+    } else {
+      reveals.forEach(function (el) { el.classList.add('in'); });
+    }
+
+    var linuxModal = document.getElementById('linuxModal');
+    var linuxModalClose = document.getElementById('linuxModalClose');
+    var copyLinuxCmd = document.getElementById('copyLinuxCmd');
+    var linuxInstallCmd = document.getElementById('linuxInstallCmd');
+
+    function closeLinuxModal() {
+      if (linuxModal) linuxModal.classList.remove('open');
+    }
+
+    document.querySelectorAll('[data-linux-download]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (linuxModal) linuxModal.classList.add('open');
+      });
+    });
+
+    if (linuxModalClose) {
+      linuxModalClose.addEventListener('click', closeLinuxModal);
+    }
+    if (linuxModal) {
+      linuxModal.addEventListener('click', function (e) {
+        if (e.target === linuxModal) closeLinuxModal();
+      });
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeLinuxModal();
+    });
+    if (copyLinuxCmd && linuxInstallCmd) {
+      copyLinuxCmd.addEventListener('click', function () {
+        var text = linuxInstallCmd.textContent.trim();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            copyLinuxCmd.textContent = 'Comando copiado!';
+            setTimeout(function () { copyLinuxCmd.textContent = 'Copiar comando'; }, 2200);
+          });
+        }
+      });
+    }
+    var catPills = document.querySelectorAll('.cat-pill');
+    var capCards = document.querySelectorAll('.cap-card');
+    if (catPills.length && capCards.length) {
+      catPills.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var cat = btn.getAttribute('data-cat');
+          catPills.forEach(function (b) { b.classList.toggle('active', b === btn); });
+          capCards.forEach(function (card) {
+            var match = cat === 'all' || card.getAttribute('data-cat') === cat;
+            card.classList.toggle('is-hidden', !match);
+            if (match) card.classList.add('in');
+          });
+        });
+      });
+    }
+  })();
+</script>
+</body>
+</html>
