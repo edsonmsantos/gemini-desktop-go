@@ -192,10 +192,7 @@ func (p *AnthropicMessagesProvider) Stream(ctx context.Context, req Request, onE
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
-			params := t.Parameters
-			if params == nil {
-				params = map[string]any{"type": "object", "properties": map[string]any{}}
-			}
+			params := SanitizeToolSchema(t.Parameters)
 			tools = append(tools, map[string]any{
 				"name":         t.Name,
 				"description":  t.Description,

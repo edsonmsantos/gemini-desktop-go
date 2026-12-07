@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"geminidesktop-go/internal/llm"
 	"geminidesktop-go/internal/sysproc"
 	"geminidesktop-go/internal/tools"
 )
@@ -400,10 +401,7 @@ func (t *stdioMCPTool) Name() string {
 }
 func (t *stdioMCPTool) Description() string { return t.def.Description }
 func (t *stdioMCPTool) Parameters() map[string]any {
-	if t.def.InputSchema != nil {
-		return t.def.InputSchema
-	}
-	return map[string]any{"type": "object", "properties": map[string]any{}}
+	return llm.SanitizeToolSchema(t.def.InputSchema)
 }
 func (t *stdioMCPTool) ParallelSafe() bool { return false }
 func (t *stdioMCPTool) Kind() string       { return "mcp" }
@@ -452,10 +450,7 @@ func (t *httpMCPTool) Name() string {
 }
 func (t *httpMCPTool) Description() string { return t.def.Description }
 func (t *httpMCPTool) Parameters() map[string]any {
-	if t.def.InputSchema != nil {
-		return t.def.InputSchema
-	}
-	return map[string]any{"type": "object", "properties": map[string]any{}}
+	return llm.SanitizeToolSchema(t.def.InputSchema)
 }
 func (t *httpMCPTool) ParallelSafe() bool { return false }
 func (t *httpMCPTool) Kind() string       { return "mcp" }

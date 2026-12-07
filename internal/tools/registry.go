@@ -241,7 +241,7 @@ func (r *Registry) Schemas() []llm.ToolSchema {
 		out = append(out, llm.ToolSchema{
 			Name:        t.Name(),
 			Description: t.Description(),
-			Parameters:  t.Parameters(),
+			Parameters:  llm.SanitizeToolSchema(t.Parameters()),
 		})
 	}
 	r.mu.RUnlock()
