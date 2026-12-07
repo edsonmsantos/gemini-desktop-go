@@ -145,12 +145,39 @@ type Client struct {
 
 	models      []ModelInfo
 	authMethods []AuthMethod
+	mcpServers  []MCPServerSpec
 
 	sessionCaps map[string]SessionCaps
 	latestTier  *TierInfo
 
 	dead       bool
 	onExitFunc func()
+}
+
+// MCPServerEnv define uma variável de ambiente passada a um servidor MCP stdio.
+type MCPServerEnv struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// MCPServerHeader define um cabeçalho HTTP de um servidor MCP remoto.
+type MCPServerHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// MCPServerSpec descreve um servidor MCP enviado em session/new do protocolo ACP.
+// Os campos `args`, `env` e `headers` são sempre serializados (mesmo vazios):
+// agentes como o opencode validam "expected array, received undefined" e
+// rejeitam o session/new inteiro com -32602 quando a chave está ausente.
+type MCPServerSpec struct {
+	Name    string            `json:"name"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args"`
+	Env     []MCPServerEnv    `json:"env"`
+	Type    string            `json:"type,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Headers []MCPServerHeader `json:"headers,omitempty"`
 }
 
 // agentBaseName normaliza o nome do executável para reconhecer o agente mesmo
@@ -171,7 +198,7 @@ func DeriveAgentArgs(binaryPath string) ([]string, error) {
 	switch agentBaseName(binaryPath) {
 	case "gemini":
 		return []string{"--acp"}, nil
-	case "agy":
+	case "agy", "commandcode", "cmd", "opencode":
 		return []string{"acp"}, nil
 	case "fake-agent":
 		return []string{}, nil
@@ -180,12 +207,12 @@ func DeriveAgentArgs(binaryPath string) ([]string, error) {
 	}
 }
 
-// FindAgentBinary busca um agente ACP instalado (agy ou gemini) no sistema
+// FindAgentBinary busca um agente ACP instalado (agy, gemini, commandcode ou opencode) no sistema
 func FindAgentBinary() (string, error) {
 	home, _ := os.UserHomeDir()
 
 	// 1. PATH (no Windows o LookPath resolve .exe/.cmd via PATHEXT)
-	for _, name := range []string{"agy", "gemini"} {
+	for _, name := range []string{"agy", "gemini", "commandcode", "opencode"} {
 		if p, err := exec.LookPath(name); err == nil {
 			return p, nil
 		}
@@ -201,25 +228,35 @@ func FindAgentBinary() (string, error) {
 			)
 		}
 		if appData := os.Getenv("APPDATA"); appData != "" {
-			candidates = append(candidates, filepath.Join(appData, "npm", "gemini.cmd")) // npm install -g
+			candidates = append(candidates,
+				filepath.Join(appData, "npm", "gemini.cmd"), // npm install -g
+				filepath.Join(appData, "npm", "commandcode.cmd"),
+			)
 		}
 		if home != "" {
-			candidates = append(candidates, filepath.Join(home, ".local", "bin", "agy.exe"))
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "bin", "agy.exe"),
+				filepath.Join(home, ".opencode", "bin", "opencode.exe"),
+			)
 		}
 	} else {
 		if home != "" {
 			candidates = append(candidates,
 				filepath.Join(home, ".local", "bin", "agy"),
 				filepath.Join(home, ".npm-global", "bin", "gemini"),
+				filepath.Join(home, ".npm-global", "bin", "commandcode"),
+				filepath.Join(home, ".opencode", "bin", "opencode"),
 			)
 		}
-		candidates = append(candidates, "/usr/local/bin/agy", "/usr/local/bin/gemini")
+		candidates = append(candidates, "/usr/local/bin/agy", "/usr/local/bin/gemini", "/usr/local/bin/commandcode")
 	}
 
 	// 3. Instalações do npm via nvm (Linux/macOS)
 	if home != "" {
-		if matches, err := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "gemini")); err == nil && len(matches) > 0 {
-			candidates = append(candidates, matches[len(matches)-1])
+		for _, binName := range []string{"gemini", "commandcode"} {
+			if matches, err := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", binName)); err == nil && len(matches) > 0 {
+				candidates = append(candidates, matches[len(matches)-1])
+			}
 		}
 	}
 
@@ -229,7 +266,7 @@ func FindAgentBinary() (string, error) {
 		}
 	}
 
-	return "", errors.New("nenhum agente ACP (agy ou gemini) encontrado no PATH ou locais conhecidos")
+	return "", errors.New("nenhum agente ACP (agy, gemini, commandcode ou opencode) encontrado no PATH ou locais conhecidos")
 }
 
 // FindGeminiBinary busca o binário do agente no host (mantido para retrocompatibilidade)
@@ -1116,6 +1153,16 @@ func (c *Client) SetAgent(binaryPath string, args []string) {
 	defer c.mu.Unlock()
 	c.cfg.BinaryPath = binaryPath
 	c.cfg.Args = append([]string(nil), args...)
+	c.models = nil
+	c.authMethods = nil
+	c.latestTier = nil
+}
+
+// SetMCPServers define os servidores MCP repassados em session/new do protocolo ACP.
+func (c *Client) SetMCPServers(servers []MCPServerSpec) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mcpServers = append([]MCPServerSpec(nil), servers...)
 }
 
 // SetAutoApprovePermissions liga/desliga a aprovação automática de permissões.
@@ -1181,9 +1228,27 @@ func (c *Client) restartLocked(ctx context.Context) error {
 }
 
 func (c *Client) doNewSession(ctx context.Context, cwd string) (string, error) {
+	c.mu.Lock()
+	mcpList := make([]interface{}, 0, len(c.mcpServers))
+	for _, srv := range c.mcpServers {
+		// ACP exige arrays não nulos: agentes como o opencode validam a forma e
+		// rejeitam o session/new inteiro (-32602) quando a chave está ausente.
+		if srv.Env == nil {
+			srv.Env = []MCPServerEnv{}
+		}
+		if srv.Args == nil {
+			srv.Args = []string{}
+		}
+		if srv.Type == "http" && srv.Headers == nil {
+			srv.Headers = []MCPServerHeader{}
+		}
+		mcpList = append(mcpList, srv)
+	}
+	c.mu.Unlock()
+
 	params := map[string]interface{}{
 		"cwd":        cwd,
-		"mcpServers": []interface{}{},
+		"mcpServers": mcpList,
 	}
 
 	framer := c.getFramer()
@@ -1228,6 +1293,10 @@ func (c *Client) doNewSession(ctx context.Context, cwd string) (string, error) {
 		}
 		c.mu.Lock()
 		c.models = res.Models.AvailableModels
+		c.mu.Unlock()
+	} else if extracted := modelsFromConfigOptions(res.ConfigOptions); len(extracted) > 0 {
+		c.mu.Lock()
+		c.models = extracted
 		c.mu.Unlock()
 	}
 
@@ -1409,6 +1478,61 @@ func (c *Client) SetModel(ctx context.Context, sessionID, modelID string) error 
 	return nil
 }
 
+// SetConfigOption altera uma opção declarada em configOptions (ex.: effort, model, mode).
+func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value string) ([]ConfigOption, error) {
+	params := map[string]string{
+		"sessionId": sessionID,
+		"configId":  configID,
+		"value":     value,
+	}
+	framer := c.getFramer()
+	if framer == nil {
+		return nil, errors.New("cliente ACP encerrado")
+	}
+	rawRes, err := framer.Call(ctx, "session/set_config_option", params)
+	if err != nil {
+		return nil, fmt.Errorf("erro em session/set_config_option: %w", err)
+	}
+	var res struct {
+		ConfigOptions []ConfigOption `json:"configOptions"`
+	}
+	if len(rawRes) > 0 && json.Unmarshal(rawRes, &res) == nil && len(res.ConfigOptions) > 0 {
+		c.mu.Lock()
+		if caps, ok := c.sessionCaps[sessionID]; ok {
+			caps.ConfigOptions = res.ConfigOptions
+			c.sessionCaps[sessionID] = caps
+		}
+		c.mu.Unlock()
+	}
+	return res.ConfigOptions, nil
+}
+
+func modelsFromConfigOptions(opts []ConfigOption) []ModelInfo {
+	var out []ModelInfo
+	for _, opt := range opts {
+		if opt.Category != "model" && opt.ID != "model" {
+			continue
+		}
+		for _, item := range opt.Options {
+			val, _ := item["value"].(string)
+			name, _ := item["name"].(string)
+			if val == "" {
+				continue
+			}
+			if name == "" {
+				name = val
+			}
+			out = append(out, ModelInfo{
+				ID:      val,
+				ModelID: val,
+				Label:   name,
+				Name:    name,
+			})
+		}
+	}
+	return out
+}
+
 // CloseSession encerra a sessão no agente via session/close (melhor esforço)
 func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
 	params := map[string]string{
@@ -1530,6 +1654,19 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, eventCh cha
 	}()
 
 	return c.PromptSession(ctx, sessionID, text, eventCh)
+}
+
+// IsPrompting informa se há um turno em andamento para a sessão. O canal da
+// sessão só existe enquanto session/prompt está pendente, então serve como
+// fonte de verdade para o estado de "processando" da UI após uma reconexão.
+func (c *Client) IsPrompting(sessionID string) bool {
+	c.promptMu.Lock()
+	defer c.promptMu.Unlock()
+	if _, ok := c.sessionQueues[sessionID]; ok {
+		return true
+	}
+	_, ok := c.sessionChans[sessionID]
+	return ok
 }
 
 // RespondPermission responde ao pedido de permissão pendente utilizando o optionId real

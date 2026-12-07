@@ -5,6 +5,9 @@ import { ChatView } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { NewConversationModal } from './components/NewConversationModal'
 import { PermissionDialog } from './components/PermissionDialog'
+import { UserQuestionDialog } from './components/UserQuestionDialog'
+import { ConversationHeader } from './components/ConversationHeader'
+import { RightInspectorPanel } from './components/RightInspectorPanel'
 import { BrowserApprovalModal } from './components/BrowserApprovalModal'
 import { CommandCenterModal } from './components/CommandCenterModal'
 import { OnboardingModal } from './components/OnboardingModal'
@@ -15,16 +18,22 @@ import {
   fetchAgentAuth,
   fetchLicense,
   refreshLicense,
+  activateLicense,
   loginAgent,
   AgentNotAuthenticatedError,
   waitForSessionToken,
   fetchOnboardingStatus,
   fetchModels,
+  fetchEngines,
+  selectEngine,
   fetchWorkspaces,
   fetchConversations,
   fetchConversation,
+  fetchConversationState,
   fetchCapabilities,
   setConversationMode,
+  setConversationPlanMode,
+  compactConversation,
   createConversation,
   patchConversation,
   deleteConversation,
@@ -32,6 +41,7 @@ import {
   resumeConversation,
   regenerateConversation,
   respondPermission,
+  respondUserQuestion,
   cancelTurn,
   fetchBrowserStatus,
   fetchBrowserApprovals,
@@ -44,6 +54,7 @@ import {
   AgentInfo,
   AgentAuthStatus,
   BrowserApproval,
+  ContextUsage,
   Conversation,
   Message,
   Model,
@@ -52,8 +63,11 @@ import {
   Plan,
   LicenseStatus,
   SettingsTab,
+  SubagentUpdate,
   ToolCall,
   UpdateInfo,
+  UserQuestionAnswer,
+  UserQuestionRequest,
   Workspace,
   WSEvent
 } from './types'
@@ -98,6 +112,17 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   const [activeToolCalls, setActiveToolCalls] = useState<ToolCall[]>([])
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null)
   const [activePlan, setActivePlan] = useState<Plan | null>(null)
+  const [isNativeEngine, setIsNativeEngine] = useState<boolean>(false)
+  const [activeEngineId, setActiveEngineId] = useState<string>('acp:agy')
+  const [activeEngineLabel, setActiveEngineLabel] = useState<string>('')
+  const [uiMode, setUIMode] = useState<'simple' | 'complete'>('simple')
+  const [reasoningEffort, setReasoningEffort] = useState<string>('high')
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true)
+  const [changedFilesCount, setChangedFilesCount] = useState<number>(0)
+  const [planActive, setPlanActive] = useState<boolean>(false)
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
+  const [pendingUserQuestion, setPendingUserQuestion] = useState<UserQuestionRequest | null>(null)
+  const [activeSubagents, setActiveSubagents] = useState<SubagentUpdate[]>([])
 
   // Modais de UI
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false)
@@ -249,7 +274,11 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   }, [])
 
   // O agente está deslogado quando a verificação foi concluída e não há credencial.
-  const agentLocked = Boolean(agentAuth?.determined && !agentAuth.authenticated)
+  // Esse bloqueio só faz sentido para motores que usam o agente ACP: o motor
+  // nativo (chave própria) e o modo Tokens Stivetec autenticam por outros meios.
+  // Bloquear a UI nesses casos impedia o uso de um motor que não depende do login.
+  const acpLoginRequired = Boolean(agentAuth?.determined && !agentAuth.authenticated) && !isNativeEngine
+  const agentLocked = acpLoginRequired
 
   // A licença bloqueia apenas quando a verificação foi concluída e não autoriza.
   const licenseLocked = Boolean(license?.determined && !license.licensed)
@@ -269,6 +298,19 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setLicenseRefreshing(false)
       // Recarrega o estado autoritativo logo após a tentativa.
       void fetchLicense().then(setLicense).catch(() => {})
+    }
+  }, [])
+
+  const handleActivateLicense = useCallback(async (email: string, activationCode: string) => {
+    setLicenseError(null)
+    try {
+      const status = await activateLicense(email, activationCode)
+      setLicense(status)
+      if (status.determined && !status.licensed) {
+        setLicenseError(status.error || null)
+      }
+    } catch (err: unknown) {
+      setLicenseError(err instanceof Error ? err.message : 'Falha ao ativar a licença')
     }
   }, [])
 
@@ -322,7 +364,18 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       // ignore
     }
 
-    // 2. Modelos
+    // 2. Modelos e Motor ativo
+    try {
+      const eng = await fetchEngines()
+      setIsNativeEngine(eng.engineType === 'native')
+      setActiveEngineId(eng.activeEngineId || 'acp:agy')
+      setUIMode(eng.uiMode === 'complete' ? 'complete' : 'simple')
+      setReasoningEffort(eng.reasoningEffort || 'high')
+      const matched = eng.engines?.find((e) => e.id === eng.activeEngineId)
+      setActiveEngineLabel(matched?.label || '')
+    } catch {
+      // ignore
+    }
     const modelList = await fetchModels()
     setModels(modelList)
     if (modelList.length > 0) {
@@ -402,8 +455,32 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       handleWSEvent(event)
     })
 
+    // Após reconectar, eventos podem ter sido perdidos (turn_done, chunks).
+    // Reconcilia o indicador de trabalho com o estado real do backend para não
+    // ficar "processando" eternamente nem parar de indicar um turno em curso.
+    const offReconnect = wsManager.onReconnect(() => {
+      const convId = activeConvIdRef.current
+      if (!convId) return
+      void fetchConversationState(convId).then((st) => {
+        setIsStreaming(Boolean(st.running))
+        setProcessingConversationIds((prev) => {
+          const has = prev.has(convId)
+          if (st.running === has) return prev
+          const next = new Set(prev)
+          if (st.running) next.add(convId)
+          else next.delete(convId)
+          return next
+        })
+        if (st.tokenUsage) setContextUsage(st.tokenUsage)
+        fetchConversation(convId).then((res) => {
+          if (res.messages && res.messages.length > 0) setMessages(res.messages)
+        }).catch(() => {})
+      }).catch(() => {})
+    })
+
     return () => {
       unsubscribe()
+      offReconnect()
     }
   }, [])
 
@@ -431,6 +508,15 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       return
     }
 
+    if (event.type === 'models_updated' && Array.isArray(event.models)) {
+      setModels(event.models)
+      if (event.models.length > 0) {
+        const def = event.models.find((m) => m.isDefault) || event.models[0]
+        setSelectedModelId(def.id)
+      }
+      return
+    }
+
     if (event.type === 'conversations_updated' || event.type === 'schedule_run_updated') {
       void fetchConversations().then(setConversations).catch(() => {})
       return
@@ -451,7 +537,18 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     // 1. Atualizar Set de processamento para qualquer conversa
     const eventConvId = event.conversationId
     if (eventConvId) {
-      if (event.type === 'turn_done' || event.type === 'error') {
+      if (event.type === 'turn_done') {
+        // Há prompt enfileirado: o próximo turno começa em seguida, então a
+        // conversa continua "processando" para não piscar/encerrar o loading.
+        if (!event.turnDone?.queuePending) {
+          setProcessingConversationIds((prev) => {
+            if (!prev.has(eventConvId)) return prev
+            const next = new Set(prev)
+            next.delete(eventConvId)
+            return next
+          })
+        }
+      } else if (event.type === 'error') {
         setProcessingConversationIds((prev) => {
           if (!prev.has(eventConvId)) return prev
           const next = new Set(prev)
@@ -472,13 +569,23 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     if (event.conversationId && event.conversationId !== activeConvIdRef.current) {
       return
     }
-    if (event.sessionId && activeSessIdRef.current && event.sessionId !== activeSessIdRef.current) {
+    // O sessionId pode mudar ao trocar de motor (ex.: ACP → nativo cria
+    // "native-<convId>"). Se a conversa é a ativa, os eventos valem sempre;
+    // filtrar por sessão aqui descartaria justamente o turno novo e a UI
+    // ficaria "muda" enquanto o erro só aparecia em notificação do SO.
+    if (
+      !event.conversationId &&
+      event.sessionId &&
+      activeSessIdRef.current &&
+      event.sessionId !== activeSessIdRef.current
+    ) {
       return
     }
 
     switch (event.type) {
       case 'message_chunk':
         if (event.messageChunk?.text) {
+          if (!isStreamingRef.current) setIsStreaming(true)
           pendingStreamTextRef.current += event.messageChunk.text
           if (streamFlushRafRef.current === null) {
             streamFlushRafRef.current = requestAnimationFrame(() => {
@@ -496,6 +603,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
       case 'thought_chunk':
         if (event.thoughtChunk?.text) {
+          if (!isStreamingRef.current) setIsStreaming(true)
           pendingStreamThoughtRef.current += event.thoughtChunk.text
           if (streamFlushRafRef.current === null) {
             streamFlushRafRef.current = requestAnimationFrame(() => {
@@ -513,6 +621,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
       case 'tool_call':
         if (event.toolCall) {
+          if (!isStreamingRef.current) setIsStreaming(true)
           const tc = event.toolCall
           setActiveToolCalls((prev) => {
             const idx = prev.findIndex((item) => item.id === tc.id)
@@ -535,6 +644,39 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       case 'permission_request':
         if (event.permissionRequest) {
           setPendingPermission(event.permissionRequest)
+        }
+        break
+
+      case 'context_usage':
+        if (event.contextUsage) {
+          setContextUsage(event.contextUsage)
+        }
+        break
+
+      case 'user_question':
+        if (event.userQuestion) {
+          setPendingUserQuestion(event.userQuestion)
+        }
+        break
+
+      case 'plan_mode_updated':
+        if (event.planMode) {
+          setPlanActive(Boolean(event.planMode.active))
+        }
+        break
+
+      case 'subagent_update':
+        if (event.subagent) {
+          const sub = event.subagent
+          setActiveSubagents((prev) => {
+            const idx = prev.findIndex((s) => s.id === sub.id)
+            if (idx >= 0) {
+              const next = [...prev]
+              next[idx] = sub
+              return next
+            }
+            return [...prev, sub]
+          })
         }
         break
 
@@ -594,8 +736,17 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         setStreamingThought('')
         setActiveToolCalls([])
         setPendingPermission(null)
+        setPendingUserQuestion(null)
+        setActiveSubagents([])
         setActivePlan(null)
-        setIsStreaming(false)
+
+        // Fila de steering: o próximo turno começa imediatamente. Mantém o
+        // indicador de trabalho ativo e não descarta o estado até ele começar,
+        // senão a UI fica muda justamente na virada entre turnos.
+        const queuePending = Boolean(event.turnDone?.queuePending)
+        if (!queuePending) {
+          setIsStreaming(false)
+        }
 
         // Atualizar lista e conversa do backend
         if (activeConvIdRef.current) {
@@ -645,6 +796,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setStreamingThought('')
       setActiveToolCalls([])
       setPendingPermission(null)
+      setPendingUserQuestion(null)
+      setActiveSubagents([])
+      setPlanActive(false)
+      setContextUsage(null)
       setActivePlan(null)
       setProcessingConversationIds((prev) => new Set(prev).add(convId))
     } catch {
@@ -669,6 +824,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setStreamingThought('')
       setActiveToolCalls([])
       setPendingPermission(null)
+      setPendingUserQuestion(null)
+      setActiveSubagents([])
+      setPlanActive(false)
+      setContextUsage(null)
       setActivePlan(null)
       setProcessingConversationIds((prev) => new Set(prev).add(convId))
     } catch {
@@ -691,6 +850,12 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       }
       if (caps.tier) {
         setAgentInfo((prev) => prev ? { ...prev, tier: caps.tier } : { email: null, tier: caps.tier })
+      }
+      if (typeof caps.planActive === 'boolean') {
+        setPlanActive(caps.planActive)
+      }
+      if (caps.tokenUsage !== undefined) {
+        setContextUsage(caps.tokenUsage ?? null)
       }
     } catch {
       setActiveModes(null)
@@ -722,9 +887,33 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         setStreamingThought('')
         setActiveToolCalls([])
         setPendingPermission(null)
+        setPendingUserQuestion(null)
+        setActiveSubagents([])
         setActivePlan(null)
       }
       setAttachedFiles([])
+
+      void fetchConversationState(id).then((st) => {
+        setPlanActive(Boolean(st.planActive))
+        setContextUsage(st.tokenUsage ?? null)
+        if (!processing && st.todos && st.todos.length > 0) {
+          setActivePlan({ entries: st.todos })
+        }
+        // Reconcilia o indicador com a verdade do backend: cobre evento perdido
+        // durante reconexão do WebSocket e turnos encadeados (steering).
+        if (st.running && !processing) {
+          setIsStreaming(true)
+          setProcessingConversationIds((prev) => new Set(prev).add(id))
+        } else if (!st.running && processing) {
+          setProcessingConversationIds((prev) => {
+            if (!prev.has(id)) return prev
+            const next = new Set(prev)
+            next.delete(id)
+            return next
+          })
+          setIsStreaming(false)
+        }
+      }).catch(() => {})
 
       // Resumir conversa no ACP se necessário
       resumeConversation(id).then((res) => {
@@ -754,6 +943,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       setStreamingThought('')
       setActiveToolCalls([])
       setPendingPermission(null)
+      setPendingUserQuestion(null)
+      setActiveSubagents([])
+      setPlanActive(false)
+      setContextUsage(null)
       setActivePlan(null)
       setIsStreaming(false)
       setDraftResetKey((k) => k + 1)
@@ -790,6 +983,9 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         setActiveSessionId('')
         setActiveModes(null)
         setSelectedModeId('')
+        setPlanActive(false)
+        setContextUsage(null)
+        setActiveSubagents([])
         setMessages([])
         setDraftResetKey((k) => k + 1)
         setAttachedFiles([])
@@ -817,13 +1013,19 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
   // Alterar modelo
   const handleSelectModel = useCallback(async (modelId: string) => {
-    setSelectedModelId(modelId)
     const convId = activeConvIdRef.current
+    const previous = selectedModelIdRef.current
+    setSelectedModelId(modelId)
     if (convId) {
       try {
         await patchConversation(convId, { modelId })
-      } catch {
-        // ignore
+      } catch (err) {
+        // O backend recusa modelo incompatível com o motor ativo: reverte a UI
+        // para não exibir um modelo que não seria realmente usado no próximo turno.
+        setSelectedModelId(previous)
+        const msg = err instanceof Error ? err.message : 'Modelo incompatível com o motor ativo'
+        setAgentAuthError(msg)
+        return
       }
     }
   }, [])
@@ -847,7 +1049,6 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     const text = rawText.trim()
     const filesToSend = [...attachedFilesRef.current]
     if (!text && filesToSend.length === 0) return
-    if (isStreamingRef.current) return
     if (agentLocked) {
       setAgentAuthError('Faça login para enviar mensagens ao agente.')
       return
@@ -855,6 +1056,39 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
     setAttachedFiles([])
     let convId = activeConvIdRef.current
+
+    // A criação da conversa pode levar segundos (o agente inicializa os MCPs no
+    // session/new). Por isso a UI muda IMEDIATAMENTE — mensagem do usuário e
+    // estado de "processando" — e só depois a conversa é criada/envio é feito.
+    const streaming = isStreamingRef.current
+
+    // Metadados dos arquivos anexados para exibição imediata
+    const metaJSON = filesToSend.length > 0 ? JSON.stringify(filesToSend.map((f) => {
+      const parts = f.split(/[/\\]/)
+      const base = parts[parts.length - 1] || f
+      return `${base} (${f})`
+    })) : undefined
+
+    // Mensagem do usuário aparece na hora
+    const userMsg: Message = {
+      id: makeTempId(),
+      conversationId: convId || '',
+      seq: Date.now(),
+      role: 'user',
+      content: text || 'Arquivo(s) anexado(s)',
+      meta: metaJSON,
+      createdAt: Date.now()
+    }
+    setMessages((prev) => [...prev, userMsg])
+
+    // Indicador de "trabalhando" aparece na hora, antes de qualquer rede
+    if (!streaming) {
+      setIsStreaming(true)
+      setStreamingText('')
+      setStreamingThought('')
+      setActiveToolCalls([])
+      setPendingPermission(null)
+    }
 
     try {
       // Se não houver conversa ativa, cria uma nova
@@ -866,40 +1100,25 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         if (newConv.cwd) {
           setSelectedCwd(newConv.cwd)
         }
+        // Ajusta o conversationId da mensagem otimista já exibida.
+        const newId = newConv.id
+        setMessages((prev) =>
+          prev.map((m) => (m.id === userMsg.id ? { ...m, conversationId: newId } : m))
+        )
         fetchConversations().then(setConversations).catch(() => {})
         loadCapabilitiesForConv(newConv.id, newConv.modeId)
       }
 
-      // Adiciona convId ao conjunto de processamento
-      setProcessingConversationIds((prev) => new Set(prev).add(convId!))
-
-      // Prepara metadados dos arquivos anexados para exibição imediata
-      const metaJSON = filesToSend.length > 0 ? JSON.stringify(filesToSend.map((f) => {
-        const parts = f.split(/[/\\]/)
-        const base = parts[parts.length - 1] || f
-        return `${base} (${f})`
-      })) : undefined
-
-      // Adiciona mensagem do usuário na tela
-      const userMsg: Message = {
-        id: makeTempId(),
-        conversationId: convId,
-        seq: Date.now(),
-        role: 'user',
-        content: text || 'Arquivo(s) anexado(s)',
-        meta: metaJSON,
-        createdAt: Date.now()
+      // Durante um turno ativo, o prompt é enfileirado (steering) e roda em seguida.
+      if (!streaming) {
+        setProcessingConversationIds((prev) => new Set(prev).add(convId!))
       }
-      setMessages((prev) => [...prev, userMsg])
-      setIsStreaming(true)
-      setStreamingText('')
-      setStreamingThought('')
-      setActiveToolCalls([])
-      setPendingPermission(null)
 
       // Envia prompt ao backend com lista de arquivos
       await sendPrompt(convId, text, filesToSend)
     } catch (err: unknown) {
+      // Remove a mensagem otimista que não chegou a ser enviada e mostra o erro.
+      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id))
       setIsStreaming(false)
       if (err instanceof AgentNotAuthenticatedError) {
         // O estado local estava defasado: reflete o deslogue na UI.
@@ -970,6 +1189,67 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     }
   }
 
+  const handleSubmitUserQuestion = useCallback(async (callId: string, answers: UserQuestionAnswer[], skipped: boolean) => {
+    try {
+      await respondUserQuestion(callId, answers, skipped)
+    } finally {
+      setPendingUserQuestion(null)
+    }
+  }, [])
+
+  const handleTogglePlanMode = useCallback(async () => {
+    const next = !planActive
+    let convId = activeConvIdRef.current
+    if (!convId) {
+      try {
+        const newConv = await createConversation(selectedCwdRef.current || undefined, selectedModelIdRef.current, selectedModeIdRef.current || undefined)
+        convId = newConv.id
+        setActiveConversationId(newConv.id)
+        setActiveSessionId(newConv.sessionId)
+        fetchConversations().then(setConversations).catch(() => {})
+      } catch {
+        return
+      }
+    }
+    setPlanActive(next)
+    try {
+      await setConversationPlanMode(convId, next)
+    } catch {
+      setPlanActive(!next)
+    }
+  }, [planActive])
+
+  const handleCompactConversation = useCallback(async () => {
+    const convId = activeConvIdRef.current
+    if (!convId || isStreamingRef.current) return
+    const res = await compactConversation(convId)
+    if (res.tokenUsage) {
+      setContextUsage(res.tokenUsage)
+    }
+  }, [])
+
+  const handleToggleUIMode = useCallback(async () => {
+    const nextMode: 'simple' | 'complete' = uiMode === 'complete' ? 'simple' : 'complete'
+    setUIMode(nextMode)
+    if (nextMode === 'complete') {
+      setInspectorOpen(true)
+    }
+    try {
+      await selectEngine({ engineId: activeEngineId, uiMode: nextMode })
+    } catch {
+      // mantém estado local se falhar
+    }
+  }, [uiMode, activeEngineId])
+
+  const handleSelectReasoningEffort = useCallback(async (effort: string) => {
+    setReasoningEffort(effort)
+    try {
+      await selectEngine({ engineId: activeEngineId, reasoningEffort: effort })
+    } catch {
+      // ignore
+    }
+  }, [activeEngineId])
+
   const handleOpenSettings = (tab?: SettingsTab) => {
     setSettingsTab(tab || 'general')
     setIsSettingsOpen(true)
@@ -996,6 +1276,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         license={license}
         onRefresh={handleRefreshLicense}
         refreshing={licenseRefreshing}
+        onActivate={handleActivateLicense}
         onLogin={handleAgentLogin}
         loginPending={isLoggingIn}
         error={licenseError}
@@ -1036,63 +1317,123 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         onOpenBrowserSettings={() => handleOpenSettings('browser')}
       />
 
-      {/* Área Central: Welcome State ou Chat View */}
-      <main style={{ flex: 1, height: '100vh', display: 'flex', flexDirection: 'column', position: 'relative' }}>
-        {isWelcome ? (
-          <WelcomeView
-            draftResetKey={draftResetKey}
-            onSend={handleSendPrompt}
-            onCancel={handleCancelTurn}
-            isStreaming={isStreaming}
-            models={models}
-            selectedModelId={selectedModelId}
-            onSelectModel={handleSelectModel}
-            modes={activeModes}
-            selectedModeId={selectedModeId}
-            onSelectMode={handleSelectMode}
-            files={attachedFiles}
-            onAddFiles={handleAddFiles}
-            onRemoveFile={handleRemoveFile}
+      {/* Área Central + Cabeçalho & Inspetor (Modo Completo DeepSeek) */}
+      <div style={{ flex: 1, height: '100vh', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        {uiMode === 'complete' && (
+          <ConversationHeader
+            title={activeConversation?.title}
             cwd={currentCwd}
-            locked={agentLocked || licenseLocked}
-            onLogin={handleAgentLogin}
-            loginPending={isLoggingIn}
-            authError={agentAuthError}
-          />
-        ) : (
-          <ChatView
-            messages={messages}
-            streamingText={streamingText}
-            streamingThought={streamingThought}
-            activeToolCalls={activeToolCalls}
-            pendingPermission={pendingPermission}
-            activePlan={activePlan}
-            isStreaming={isStreaming}
-            draftResetKey={draftResetKey}
-            onSend={handleSendPrompt}
-            onCancel={handleCancelTurn}
-            onRespondPermission={handleRespondPermission}
-            models={models}
-            selectedModelId={selectedModelId}
-            onSelectModel={handleSelectModel}
-            modes={activeModes}
-            selectedModeId={selectedModeId}
-            onSelectMode={handleSelectMode}
-            files={attachedFiles}
-            onAddFiles={handleAddFiles}
-            onRemoveFile={handleRemoveFile}
-            cwd={currentCwd}
-            onRegenerate={handleRegenerate}
-            onEditMessage={handleEditMessage}
-            conversationTitle={activeConversation?.title || ''}
-            conversationId={activeConversationId || undefined}
-            locked={agentLocked || licenseLocked}
-            onLogin={handleAgentLogin}
-            loginPending={isLoggingIn}
-            authError={agentAuthError}
+            engineLabel={activeEngineLabel}
+            modelId={selectedModelId}
+            isNativeEngine={isNativeEngine}
+            planActive={planActive}
+            onTogglePlanMode={handleTogglePlanMode}
+            uiMode={uiMode}
+            onToggleUIMode={() => void handleToggleUIMode()}
+            inspectorOpen={inspectorOpen}
+            onToggleInspector={() => setInspectorOpen((p) => !p)}
+            runningSubagentsCount={activeSubagents.filter((s) => s.status === 'running').length}
+            changedFilesCount={changedFilesCount}
+            onOpenSettings={() => handleOpenSettings('general')}
           />
         )}
-      </main>
+
+        <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+          <main style={{ flex: 1, height: '100%', display: 'flex', flexDirection: 'column', position: 'relative', minWidth: 0 }}>
+            {isWelcome ? (
+              <WelcomeView
+                draftResetKey={draftResetKey}
+                onSend={handleSendPrompt}
+                onCancel={handleCancelTurn}
+                isStreaming={isStreaming}
+                models={models}
+                selectedModelId={selectedModelId}
+                onSelectModel={handleSelectModel}
+                modes={activeModes}
+                selectedModeId={selectedModeId}
+                onSelectMode={handleSelectMode}
+                files={attachedFiles}
+                onAddFiles={handleAddFiles}
+                onRemoveFile={handleRemoveFile}
+                cwd={currentCwd}
+                locked={agentLocked || licenseLocked}
+                onLogin={handleAgentLogin}
+                loginPending={isLoggingIn}
+                authError={agentAuthError}
+                isNativeEngine={isNativeEngine}
+                planActive={planActive}
+                onTogglePlanMode={handleTogglePlanMode}
+                contextUsage={contextUsage}
+                onCompact={handleCompactConversation}
+                uiMode={uiMode}
+                reasoningEffort={reasoningEffort}
+                onSelectReasoningEffort={(e) => void handleSelectReasoningEffort(e)}
+              />
+            ) : (
+              <ChatView
+                messages={messages}
+                streamingText={streamingText}
+                streamingThought={streamingThought}
+                activeToolCalls={activeToolCalls}
+                pendingPermission={pendingPermission}
+                activePlan={activePlan}
+                isStreaming={isStreaming}
+                draftResetKey={draftResetKey}
+                onSend={handleSendPrompt}
+                onCancel={handleCancelTurn}
+                onRespondPermission={handleRespondPermission}
+                models={models}
+                selectedModelId={selectedModelId}
+                onSelectModel={handleSelectModel}
+                modes={activeModes}
+                selectedModeId={selectedModeId}
+                onSelectMode={handleSelectMode}
+                files={attachedFiles}
+                onAddFiles={handleAddFiles}
+                onRemoveFile={handleRemoveFile}
+                cwd={currentCwd}
+                onRegenerate={handleRegenerate}
+                onEditMessage={handleEditMessage}
+                conversationTitle={activeConversation?.title || ''}
+                conversationId={activeConversationId || undefined}
+                locked={agentLocked || licenseLocked}
+                onLogin={handleAgentLogin}
+                loginPending={isLoggingIn}
+                authError={agentAuthError}
+                isNativeEngine={isNativeEngine}
+                planActive={planActive}
+                onTogglePlanMode={handleTogglePlanMode}
+                contextUsage={contextUsage}
+                onCompact={handleCompactConversation}
+                activeSubagents={activeSubagents}
+                uiMode={uiMode}
+                reasoningEffort={reasoningEffort}
+                onSelectReasoningEffort={(e) => void handleSelectReasoningEffort(e)}
+              />
+            )}
+          </main>
+
+          {uiMode === 'complete' && (
+            <RightInspectorPanel
+              isOpen={inspectorOpen}
+              onClose={() => setInspectorOpen(false)}
+              conversationId={activeConversationId || undefined}
+              cwd={currentCwd}
+              isStreaming={isStreaming}
+              isNativeEngine={isNativeEngine}
+              planActive={planActive}
+              onTogglePlanMode={handleTogglePlanMode}
+              activePlan={activePlan}
+              activeToolCalls={activeToolCalls}
+              activeSubagents={activeSubagents}
+              contextUsage={contextUsage}
+              onCompact={handleCompactConversation}
+              onChangedCountChange={setChangedFilesCount}
+              onCancelTurn={() => void handleCancelTurn()}
+            />
+          )}
+        </div>
+      </div>
 
       {/* Modal de Nova Conversa (Workspace Selection / Temporária) */}
       <NewConversationModal
@@ -1113,6 +1454,26 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         initialTab={settingsTab}
         cwd={currentCwd}
         onSelectConversation={handleSelectConversation}
+        onEngineChanged={() => {
+          void fetchEngines().then((eng) => {
+            setIsNativeEngine(eng.engineType === 'native')
+            setActiveEngineId(eng.activeEngineId || 'acp:agy')
+            setUIMode(eng.uiMode === 'complete' ? 'complete' : 'simple')
+            setReasoningEffort(eng.reasoningEffort || 'high')
+            const matched = eng.engines?.find((e) => e.id === eng.activeEngineId)
+            setActiveEngineLabel(matched?.label || '')
+          }).catch(() => {})
+          void fetchModels().then((list) => {
+            setModels(list)
+            if (list.length > 0) {
+              const def = list.find((m) => m.isDefault) || list[0]
+              setSelectedModelId(def.id)
+            }
+          }).catch(() => {})
+          void loadAgentAuth()
+          void fetchAgentInfo().then(setAgentInfo).catch(() => {})
+          void fetchLicense().then(setLicense).catch(() => {})
+        }}
       />
 
       {/* Modal Central Rico de Permissão */}
@@ -1121,6 +1482,13 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         onRespond={handleRespondPermission}
         onRejectWithFeedback={handleRejectWithFeedback}
         disabled={!isStreaming}
+      />
+
+      {/* Modal Interativo de Perguntas ao Usuário / Revisão de Plano */}
+      <UserQuestionDialog
+        request={pendingUserQuestion}
+        cwd={currentCwd}
+        onSubmit={handleSubmitUserQuestion}
       />
 
       {/* Modal de Aprovação de Ação do Navegador (Modo Ask) */}

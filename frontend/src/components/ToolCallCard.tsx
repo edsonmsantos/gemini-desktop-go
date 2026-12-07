@@ -310,7 +310,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
         padding: '10px 14px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 6
+        gap: 6,
+        flexShrink: 0
       }}
     >
       {/* Cabeçalho do Card (clicável quando o corpo é colapsável) */}

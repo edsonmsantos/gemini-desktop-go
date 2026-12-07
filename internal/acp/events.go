@@ -57,9 +57,83 @@ type PermissionRequest struct {
 	ToolCall ToolCall           `json:"toolCall"`
 }
 
+// ContextBreakdown traz a composição estimada do contexto (system, tools, messages).
+type ContextBreakdown struct {
+	SystemTokens  int `json:"systemTokens"`
+	ToolsTokens   int `json:"toolsTokens"`
+	MessageTokens int `json:"messageTokens"`
+}
+
+// ContextCumulativeUsage acumula tokens reportados pelo provedor na conversa.
+type ContextCumulativeUsage struct {
+	UncachedInputTokens int `json:"uncachedInputTokens"`
+	OutputTokens        int `json:"outputTokens"`
+	CacheReadTokens     int `json:"cacheReadTokens"`
+	ReasoningTokens     int `json:"reasoningTokens"`
+	Steps               int `json:"steps"`
+}
+
+// ContextUsageEvent reporta ocupação da janela de contexto em tempo real (TokenMeter).
+type ContextUsageEvent struct {
+	UsedTokens      int                    `json:"usedTokens"`
+	ProjectedTokens int                    `json:"projectedTokens"`
+	ContextWindow   int                    `json:"contextWindow"`
+	Percent         float64                `json:"percent"`
+	Anchored        bool                   `json:"anchored"`
+	Breakdown       ContextBreakdown       `json:"breakdown"`
+	Usage           ContextCumulativeUsage `json:"usage"`
+}
+
+// UserQuestionOption define uma opção em ask_user_question / revisão de plano.
+type UserQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// UserQuestionItem descreve uma pergunta interativa enviada ao usuário.
+type UserQuestionItem struct {
+	ID          string               `json:"id"`
+	Header      string               `json:"header,omitempty"`
+	Question    string               `json:"question"`
+	Detail      string               `json:"detail,omitempty"`
+	Options     []UserQuestionOption `json:"options,omitempty"`
+	MultiSelect bool                 `json:"multiSelect,omitempty"`
+}
+
+// UserQuestionRequest pausa uma ferramenta interativa aguardando resposta humana na UI.
+type UserQuestionRequest struct {
+	CallID    string             `json:"callId"`
+	Kind      string             `json:"kind,omitempty"` // "question" | "plan_review"
+	Title     string             `json:"title,omitempty"`
+	Questions []UserQuestionItem `json:"questions"`
+}
+
+// PlanModeEvent sinaliza ativação ou desativação do Modo Plano na conversa.
+type PlanModeEvent struct {
+	Active bool `json:"active"`
+}
+
+// SubagentEvent reporta criação, progresso ou término de um subagente nativo.
+type SubagentEvent struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Model       string `json:"model,omitempty"`
+	Preset      string `json:"preset,omitempty"`
+	Status      string `json:"status"` // "running" | "completed" | "failed"
+	Steps       int    `json:"steps,omitempty"`
+	CurrentTool string `json:"currentTool,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
 // TurnDone indica a conclusão de um turno de interação
 type TurnDone struct {
 	StopReason string `json:"stopReason"`
+	// QueuePending indica que há prompt de steering enfileirado que será
+	// executado logo após este turno. A UI deve manter o indicador de trabalho
+	// em vez de encerrá-lo, para não parecer travada na janela entre turnos.
+	QueuePending bool `json:"queuePending,omitempty"`
 }
 
 // ErrorEvent reporta falhas durante o processamento do turno
@@ -69,14 +143,18 @@ type ErrorEvent struct {
 
 // Event encapsula todos os tipos de eventos transmitidos para a UI
 type Event struct {
-	Type              string             `json:"type"` // message_chunk, thought_chunk, tool_call, plan, permission_request, turn_done, error
-	SessionID         string             `json:"sessionId,omitempty"`
-	ConversationID    string             `json:"conversationId,omitempty"`
-	MessageChunk      *MessageChunk      `json:"messageChunk,omitempty"`
-	ThoughtChunk      *ThoughtChunk      `json:"thoughtChunk,omitempty"`
-	ToolCall          *ToolCall          `json:"toolCall,omitempty"`
-	Plan              *Plan              `json:"plan,omitempty"`
-	PermissionRequest *PermissionRequest `json:"permissionRequest,omitempty"`
-	TurnDone          *TurnDone          `json:"turnDone,omitempty"`
-	Error             *ErrorEvent        `json:"error,omitempty"`
+	Type              string               `json:"type"` // message_chunk, thought_chunk, tool_call, plan, permission_request, context_usage, user_question, plan_mode_updated, subagent_update, turn_done, error
+	SessionID         string               `json:"sessionId,omitempty"`
+	ConversationID    string               `json:"conversationId,omitempty"`
+	MessageChunk      *MessageChunk        `json:"messageChunk,omitempty"`
+	ThoughtChunk      *ThoughtChunk        `json:"thoughtChunk,omitempty"`
+	ToolCall          *ToolCall            `json:"toolCall,omitempty"`
+	Plan              *Plan                `json:"plan,omitempty"`
+	PermissionRequest *PermissionRequest   `json:"permissionRequest,omitempty"`
+	ContextUsage      *ContextUsageEvent   `json:"contextUsage,omitempty"`
+	UserQuestion      *UserQuestionRequest `json:"userQuestion,omitempty"`
+	PlanMode          *PlanModeEvent       `json:"planMode,omitempty"`
+	Subagent          *SubagentEvent       `json:"subagent,omitempty"`
+	TurnDone          *TurnDone            `json:"turnDone,omitempty"`
+	Error             *ErrorEvent          `json:"error,omitempty"`
 }

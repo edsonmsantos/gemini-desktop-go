@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,7 +66,7 @@ type HeadlessTurnRequest struct {
 
 // CreateHeadlessConversation cria e persiste uma nova conversa + sessão ACP.
 func (s *Server) CreateHeadlessConversation(ctx context.Context, opts HeadlessConversationOptions) (*store.Conversation, error) {
-	if s.client == nil {
+	if !s.IsNativeEngine() && s.client == nil {
 		return nil, errors.New("agente ACP indisponível")
 	}
 
@@ -89,29 +90,42 @@ func (s *Server) CreateHeadlessConversation(ctx context.Context, opts HeadlessCo
 		}
 	}
 
-	sessCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	sessID, err := s.client.NewSession(sessCtx, cwd)
-	if err != nil {
-		return nil, err
-	}
-
-	if opts.ModelID != "" {
-		_ = s.client.SetModel(sessCtx, sessID, opts.ModelID)
-	}
-
 	execMode := strings.ToLower(strings.TrimSpace(opts.ExecutionMode))
 	if !config.IsValidExecutionMode(execMode) {
 		execMode = s.GetDefaultExecutionMode()
 	}
-	effectiveMode := config.AgentModeForExecution(execMode)
-	_ = s.client.SetMode(sessCtx, sessID, effectiveMode)
+
+	var (
+		sessID        string
+		effectiveMode string
+		agentTag      = "acp"
+	)
+	if s.IsNativeEngine() {
+		sessID = "native-" + convID
+		effectiveMode = execMode
+		agentTag = "native"
+	} else {
+		sessCtx, cancel := sessionInitCtx(ctx)
+		defer cancel()
+
+		var err error
+		sessID, err = s.client.NewSession(sessCtx, cwd)
+		if err != nil {
+			return nil, err
+		}
+
+		if opts.ModelID != "" {
+			_ = s.client.SetModel(sessCtx, sessID, opts.ModelID)
+		}
+
+		effectiveMode = config.AgentModeForBinary(s.agentBinary, execMode)
+		_ = s.client.SetMode(sessCtx, sessID, effectiveMode)
+	}
 
 	conv := &store.Conversation{
 		ID:           convID,
 		Title:        strings.TrimSpace(opts.Title),
-		Agent:        "acp",
+		Agent:        agentTag,
 		ModelID:      opts.ModelID,
 		ModeID:       effectiveMode,
 		Folder:       strings.TrimSpace(opts.Folder),
@@ -224,7 +238,7 @@ func buildPromptContentBlocks(text string, files []string) ([]interface{}, strin
 // RunPromptHeadless executa um turno completo de forma síncrona (para o agendador e bot remoto),
 // garantindo autenticação, licença, persistência no SQLite e transmissão WebSocket para a UI.
 func (s *Server) RunPromptHeadless(ctx context.Context, req HeadlessTurnRequest) (TurnResult, error) {
-	if s.client == nil {
+	if !s.IsNativeEngine() && s.client == nil {
 		return TurnResult{}, errors.New("agente ACP indisponível")
 	}
 	if s.store == nil {
@@ -283,16 +297,27 @@ func (s *Server) RunPromptHeadless(ctx context.Context, req HeadlessTurnRequest)
 	}
 
 	if strings.TrimSpace(req.ModelID) != "" && conv.ModelID != req.ModelID {
-		_ = s.client.SetModel(ctx, sessID, req.ModelID)
-		_ = s.store.UpdateConversationModel(conv.ID, req.ModelID)
+		if !s.IsNativeEngine() && s.client != nil {
+			_ = s.client.SetModel(ctx, sessID, req.ModelID)
+		}
+		if s.store != nil {
+			_ = s.store.UpdateConversationModel(conv.ID, req.ModelID)
+		}
 		conv.ModelID = req.ModelID
 	}
 
 	if config.IsValidExecutionMode(req.ExecutionMode) {
-		targetMode := config.AgentModeForExecution(req.ExecutionMode)
+		targetMode := req.ExecutionMode
+		if !s.IsNativeEngine() {
+			targetMode = config.AgentModeForBinary(s.agentBinary, req.ExecutionMode)
+		}
 		if conv.ModeID != targetMode {
-			_ = s.client.SetMode(ctx, sessID, targetMode)
-			_ = s.store.UpdateConversationMode(conv.ID, targetMode)
+			if !s.IsNativeEngine() && s.client != nil {
+				_ = s.client.SetMode(ctx, sessID, targetMode)
+			}
+			if s.store != nil {
+				_ = s.store.UpdateConversationMode(conv.ID, targetMode)
+			}
 		}
 	}
 
@@ -355,7 +380,9 @@ func (s *Server) RunPromptHeadless(ctx context.Context, req HeadlessTurnRequest)
 			}
 			return res, nil
 		case <-ctx.Done():
-			_ = s.client.Cancel(sessID)
+			if !s.cancelNativeTurn(sessID) && s.client != nil {
+				_ = s.client.Cancel(sessID)
+			}
 			return TurnResult{ConversationID: conv.ID, SessionID: sessID}, ctx.Err()
 		}
 	}
@@ -367,8 +394,35 @@ func isSessionNotFoundError(msg string) bool {
 	return strings.Contains(lower, "session not found") || strings.Contains(lower, "-32002")
 }
 
-// RespondPermission responde uma solicitação de permissão ACP pendente.
+// runQueuedSteer executa o próximo prompt enfileirado (steering) da conversa.
+// O encadeamento seguinte acontece quando cada turno terminado chama esta função
+// de novo (ver startTurnWithObserver), então aqui só disparamos um item.
+func (s *Server) runQueuedSteer(convID string) {
+	if s.store == nil || convID == "" {
+		return
+	}
+	if s.turnRunning(convID) {
+		return
+	}
+	item, ok := s.popSteer(convID)
+	if !ok {
+		return
+	}
+	if _, err := s.RunPromptHeadless(context.Background(), HeadlessTurnRequest{
+		ConversationID:         convID,
+		Text:                   item.Text,
+		Files:                  item.Files,
+		AutoApprovePermissions: config.AutoApprovePermissions(s.GetDefaultExecutionMode()),
+	}); err != nil {
+		log.Printf("[steer] falha ao executar prompt enfileirado (conv=%s): %v", convID, err)
+	}
+}
+
+// RespondPermission responde uma solicitação de permissão ACP ou nativa pendente.
 func (s *Server) RespondPermission(callID string, allow bool) error {
+	if s.resolveNativePermission(callID, allow) {
+		return nil
+	}
 	if s.client == nil {
 		return errors.New("agente ACP indisponível")
 	}
@@ -377,6 +431,11 @@ func (s *Server) RespondPermission(callID string, allow bool) error {
 
 // CancelConversationTurn cancela o turno ativo da conversa informada.
 func (s *Server) CancelConversationTurn(convID string) error {
+	// Um cancelamento explícito descarta prompts pendentes de steering.
+	s.clearSteerQueue(convID)
+	if s.cancelNativeTurn(convID) {
+		return nil
+	}
 	if s.client == nil {
 		return errors.New("agente ACP indisponível")
 	}

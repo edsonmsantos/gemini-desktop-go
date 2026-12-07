@@ -98,6 +98,10 @@ func NewStore(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("falha na migration de telegram: %w", err)
 	}
+	if err := s.migrateNativeHistory(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("falha na migration de histórico nativo: %w", err)
+	}
 
 	return s, nil
 }
@@ -199,7 +203,55 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if currentVersion < 4 {
+		// Objetivo (goal) durável por conversa, exibido acima do composer.
+		hasGoalCol := false
+		rows, err := s.db.Query(`PRAGMA table_info(conversations);`)
+		if err == nil {
+			for rows.Next() {
+				var cid int
+				var name, ctype string
+				var notnull, pk int
+				var dfltValue sql.NullString
+				if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err == nil && name == "goal" {
+					hasGoalCol = true
+					break
+				}
+			}
+			rows.Close()
+		}
+		if !hasGoalCol {
+			if _, err := s.db.Exec(`ALTER TABLE conversations ADD COLUMN goal TEXT;`); err != nil {
+				return fmt.Errorf("falha ao adicionar coluna goal: %w", err)
+			}
+		}
+		if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (4);`); err != nil {
+			return fmt.Errorf("falha ao atualizar schema_version: %w", err)
+		}
+	}
+
 	return nil
+}
+
+// GetConversationGoal retorna o objetivo durável da conversa ("" se ausente).
+func (s *Store) GetConversationGoal(convID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var goal string
+	err := s.db.QueryRow(`SELECT COALESCE(goal, '') FROM conversations WHERE id = ?`, convID).Scan(&goal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return goal, err
+}
+
+// SetConversationGoal grava (ou limpa, com "") o objetivo durável da conversa.
+func (s *Store) SetConversationGoal(convID, goal string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE conversations SET goal = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(goal), time.Now().UnixMilli(), convID)
+	return err
 }
 
 // Close encerra a conexão com o banco

@@ -2,10 +2,15 @@ package license
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -44,6 +49,30 @@ func TestE2E_PHPBackend(t *testing.T) {
 		t.Fatalf("gerar Ed25519: %v", err)
 	}
 
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gerar RSA: %v", err)
+	}
+	jwksJSON, err := json.Marshal(map[string]any{
+		"keys": []map[string]any{
+			{
+				"kty": "RSA",
+				"kid": "test-rsa-1",
+				"use": "sig",
+				"alg": "RS256",
+				"n":   base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("serializar JWKS: %v", err)
+	}
+	jwksPath := filepath.Join(dir, "jwks.json")
+	if err := os.WriteFile(jwksPath, jwksJSON, 0o600); err != nil {
+		t.Fatalf("escrever JWKS: %v", err)
+	}
+
 	adminHashOut, err := exec.Command("php", "-r", `echo password_hash("senha-e2e", PASSWORD_DEFAULT);`).Output()
 	if err != nil {
 		t.Fatalf("gerar hash de senha: %v", err)
@@ -54,6 +83,7 @@ func TestE2E_PHPBackend(t *testing.T) {
 		"    'data_dir' => " + phpStr(filepath.Join(dir, "data")) + ",\n" +
 		"    'db_path' => " + phpStr(filepath.Join(dir, "data", "updates.db")) + ",\n" +
 		"    'license_signing_key' => " + phpStr(base64.StdEncoding.EncodeToString(priv)) + ",\n" +
+		"    'google_jwks_file' => " + phpStr(jwksPath) + ",\n" +
 		"    'offline_grace_hours' => 72,\n" +
 		"    'admin_password_hash' => " + phpStr(strings.TrimSpace(string(adminHashOut))) + ",\n" +
 		"];\n"
@@ -89,14 +119,18 @@ func TestE2E_PHPBackend(t *testing.T) {
 	adminSession := loginAdmin(t, baseURL, "senha-e2e")
 	createLicense(t, baseURL, adminSession, "licenciado@example.com", 2)
 
+	tokenLicenciado := signTestGoogleJWT(t, rsaPriv, "test-rsa-1", "sub-licenciado-1", "licenciado@example.com")
+	tokenOutro := signTestGoogleJWT(t, rsaPriv, "test-rsa-1", "sub-outro-1", "outro@example.com")
+	tokenSubDistinto := signTestGoogleJWT(t, rsaPriv, "test-rsa-1", "sub-impostor-999", "licenciado@example.com")
+
 	cache := filepath.Join(dir, "license.json")
 	verifier := New(Options{
-		BaseURL:         baseURL,
-		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
-		CachePath:       cache,
-		Identity:        staticIdentity("licenciado@example.com"),
-		DeviceID:        "device-e2e-0001",
-		DeviceName:      "pc-1",
+		BaseURL:           baseURL,
+		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub),
+		CachePath:         cache,
+		IdentityWithToken: staticIdentityToken("licenciado@example.com", tokenLicenciado),
+		DeviceID:          "device-e2e-0001",
+		DeviceName:        "pc-1",
 	})
 
 	state := verifier.Verify(context.Background())
@@ -113,13 +147,38 @@ func TestE2E_PHPBackend(t *testing.T) {
 		t.Fatalf("recibo deveria ser cacheado: %v", err)
 	}
 
-	// Conta diferente é bloqueada.
-	otherVerifier := New(Options{
+	// Sem ID token deve ser rejeitado pelo backend (401 invalid_token).
+	noTokenVerifier := New(Options{
 		BaseURL:         baseURL,
 		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
-		CachePath:       filepath.Join(dir, "other.json"),
-		Identity:        staticIdentity("outro@example.com"),
+		CachePath:       filepath.Join(dir, "notok.json"),
+		Identity:        staticIdentity("licenciado@example.com"),
 		DeviceID:        "device-e2e-0001",
+	})
+	noTokenState := noTokenVerifier.Verify(context.Background())
+	if noTokenState.Licensed || noTokenState.Reason != ReasonInvalidToken {
+		t.Fatalf("requisição sem idToken deveria bloquear com invalid_token, obteve %+v", noTokenState)
+	}
+
+	// Outro google_sub tentando usar o mesmo e-mail já vinculado deve ser bloqueado.
+	spoofVerifier := New(Options{
+		BaseURL:           baseURL,
+		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub),
+		CachePath:         filepath.Join(dir, "spoof.json"),
+		IdentityWithToken: staticIdentityToken("licenciado@example.com", tokenSubDistinto),
+		DeviceID:          "device-e2e-0001",
+	})
+	if spoofState := spoofVerifier.Verify(context.Background()); spoofState.Licensed {
+		t.Fatalf("sub divergente do já vinculado não deveria liberar: %+v", spoofState)
+	}
+
+	// Conta diferente é bloqueada.
+	otherVerifier := New(Options{
+		BaseURL:           baseURL,
+		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub),
+		CachePath:         filepath.Join(dir, "other.json"),
+		IdentityWithToken: staticIdentityToken("outro@example.com", tokenOutro),
+		DeviceID:          "device-e2e-0001",
 	})
 	otherState := otherVerifier.Verify(context.Background())
 	if otherState.Licensed {
@@ -131,12 +190,12 @@ func TestE2E_PHPBackend(t *testing.T) {
 
 	// E-mail com caixa diferente no mesmo dispositivo mantém 1 dispositivo usado.
 	upperVerifier := New(Options{
-		BaseURL:         baseURL,
-		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
-		CachePath:       filepath.Join(dir, "upper.json"),
-		Identity:        staticIdentity("Licenciado@Example.com"),
-		DeviceID:        "device-e2e-0001",
-		DeviceName:      "pc-1",
+		BaseURL:           baseURL,
+		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub),
+		CachePath:         filepath.Join(dir, "upper.json"),
+		IdentityWithToken: staticIdentityToken("Licenciado@Example.com", tokenLicenciado),
+		DeviceID:          "device-e2e-0001",
+		DeviceName:        "pc-1",
 	})
 	if upperState := upperVerifier.Verify(context.Background()); !upperState.Licensed || upperState.DevicesUsed != 1 {
 		t.Fatalf("mesmo dispositivo com caixa diferente deveria continuar com 1 uso: %+v", upperState)
@@ -144,12 +203,12 @@ func TestE2E_PHPBackend(t *testing.T) {
 
 	// Segundo dispositivo distinto ocupa a vaga 2/2.
 	dev2Verifier := New(Options{
-		BaseURL:         baseURL,
-		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
-		CachePath:       filepath.Join(dir, "dev2.json"),
-		Identity:        staticIdentity("licenciado@example.com"),
-		DeviceID:        "device-e2e-0002",
-		DeviceName:      "pc-2",
+		BaseURL:           baseURL,
+		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub),
+		CachePath:         filepath.Join(dir, "dev2.json"),
+		IdentityWithToken: staticIdentityToken("licenciado@example.com", tokenLicenciado),
+		DeviceID:          "device-e2e-0002",
+		DeviceName:        "pc-2",
 	})
 	if dev2State := dev2Verifier.Verify(context.Background()); !dev2State.Licensed || dev2State.DevicesUsed != 2 {
 		t.Fatalf("segundo dispositivo deveria ocupar 2/2: %+v", dev2State)
@@ -157,12 +216,12 @@ func TestE2E_PHPBackend(t *testing.T) {
 
 	// Terceiro dispositivo distinto é bloqueado por limite de dispositivos.
 	dev3Verifier := New(Options{
-		BaseURL:         baseURL,
-		PublicKeyBase64: base64.StdEncoding.EncodeToString(pub),
-		CachePath:       filepath.Join(dir, "dev3.json"),
-		Identity:        staticIdentity("licenciado@example.com"),
-		DeviceID:        "device-e2e-0003",
-		DeviceName:      "pc-3",
+		BaseURL:           baseURL,
+		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub),
+		CachePath:         filepath.Join(dir, "dev3.json"),
+		IdentityWithToken: staticIdentityToken("licenciado@example.com", tokenLicenciado),
+		DeviceID:          "device-e2e-0003",
+		DeviceName:        "pc-3",
 	})
 	dev3State := dev3Verifier.Verify(context.Background())
 	if dev3State.Licensed || dev3State.Reason != ReasonDeviceLimitReached {
@@ -177,6 +236,35 @@ func TestE2E_PHPBackend(t *testing.T) {
 	if !state.Licensed {
 		t.Fatalf("recibo em cache deveria manter acesso: %+v", state)
 	}
+}
+
+func staticIdentityToken(email, idToken string) IdentityToken {
+	return func() (string, string, bool) { return email, idToken, true }
+}
+
+func signTestGoogleJWT(t *testing.T, priv *rsa.PrivateKey, kid, sub, email string) string {
+	t.Helper()
+	headerJSON, _ := json.Marshal(map[string]string{
+		"alg": "RS256",
+		"kid": kid,
+		"typ": "JWT",
+	})
+	now := time.Now().Unix()
+	claimsJSON, _ := json.Marshal(map[string]any{
+		"iss":            "https://accounts.google.com",
+		"sub":            sub,
+		"email":          email,
+		"email_verified": true,
+		"iat":            now,
+		"exp":            now + 3600,
+	})
+	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
+	sum := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatalf("assinar JWT: %v", err)
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 func phpStr(s string) string {

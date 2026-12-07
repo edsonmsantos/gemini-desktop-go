@@ -92,18 +92,62 @@ export interface TierInfo {
   upgradeUri?: string
 }
 
+export interface SkillSecretSpec {
+  id: number
+  label: string
+  type: 'text' | 'password'
+  required?: boolean
+  allowedDomains?: string[]
+  configured: boolean
+}
+
 export interface Skill {
   slug: string
   name: string
   description: string
-  scope: 'user' | 'workspace'
+  scope: 'managed' | 'user' | 'workspace'
   path: string
+  packSlug?: string
+  packName?: string
+  secrets?: SkillSecretSpec[]
+}
+
+export interface SkillGroupInfo {
+  slug: string
+  name: string
+}
+
+export interface SkillPackMeta {
+  slug: string
+  name: string
+  description: string
+}
+
+export interface SkillPackState {
+  slug: string
+  name: string
+  description: string
+  version: string
+  sha256: string
+  size: number
+  minPlan: string
+  unlocked: boolean
+  required: boolean
+  groups: string[]
+  skills: SkillPackMeta[]
+  enabled: boolean
+  installed: boolean
+  installedVersion?: string
 }
 
 export interface SkillsResponse {
   skills: Skill[]
   userDir: string
   workspaceDir: string | null
+  groups?: SkillGroupInfo[]
+  packs?: SkillPackState[]
+  lastSyncAt?: string
+  syncError?: string
 }
 
 export interface MCPServer {
@@ -135,10 +179,76 @@ export interface ConfigOption {
   options?: Array<Record<string, unknown>>
 }
 
+export interface ContextBreakdown {
+  systemTokens: number
+  toolsTokens: number
+  messageTokens: number
+}
+
+export interface ContextCumulativeUsage {
+  uncachedInputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  reasoningTokens: number
+  steps: number
+}
+
+export interface ContextUsage {
+  usedTokens: number
+  projectedTokens: number
+  contextWindow: number
+  percent: number
+  anchored: boolean
+  breakdown: ContextBreakdown
+  usage: ContextCumulativeUsage
+}
+
+export interface UserQuestionOption {
+  label: string
+  description?: string
+}
+
+export interface UserQuestionItem {
+  id: string
+  header?: string
+  question: string
+  detail?: string
+  options?: UserQuestionOption[]
+  multiSelect?: boolean
+}
+
+export interface UserQuestionRequest {
+  callId: string
+  kind?: 'question' | 'plan_review'
+  title?: string
+  questions: UserQuestionItem[]
+}
+
+export interface UserQuestionAnswer {
+  id: string
+  selected: string[]
+  custom?: string
+}
+
+export interface SubagentUpdate {
+  id: string
+  name: string
+  description: string
+  model?: string
+  preset?: string
+  status: 'running' | 'completed' | 'failed'
+  steps?: number
+  currentTool?: string
+  summary?: string
+  error?: string
+}
+
 export interface CapabilitiesResponse {
   modes?: ModesInfo | null
   tier?: TierInfo | null
   configOptions?: ConfigOption[]
+  planActive?: boolean
+  tokenUsage?: ContextUsage | null
 }
 
 export interface AgentInfo {
@@ -153,6 +263,10 @@ export interface WSEvent {
     | 'tool_call'
     | 'plan'
     | 'permission_request'
+    | 'context_usage'
+    | 'user_question'
+    | 'plan_mode_updated'
+    | 'subagent_update'
     | 'turn_done'
     | 'error'
     | 'browser_approval_requested'
@@ -162,6 +276,7 @@ export interface WSEvent {
     | 'conversations_updated'
     | 'schedule_run_updated'
     | 'telegram_status'
+    | 'models_updated'
   sessionId?: string
   conversationId?: string
   messageChunk?: { text: string }
@@ -169,7 +284,11 @@ export interface WSEvent {
   toolCall?: ToolCall
   plan?: Plan
   permissionRequest?: PermissionRequest
-  turnDone?: { stopReason: string }
+  contextUsage?: ContextUsage
+  userQuestion?: UserQuestionRequest
+  planMode?: { active: boolean }
+  subagent?: SubagentUpdate
+  turnDone?: { stopReason: string; queuePending?: boolean }
   error?: { msg: string }
   browserApproval?: { id: string; tool: string; summary: string; targetUrl: string }
   update?: UpdateInfo
@@ -178,6 +297,44 @@ export interface WSEvent {
   taskId?: string
   run?: ScheduledRun
   telegram?: TelegramStatus
+  models?: Model[]
+}
+
+export interface AvailableEngine {
+  id: string
+  label: string
+  type: 'acp' | 'native'
+  binary?: string
+  installed: boolean
+  hasKey?: boolean
+}
+
+export interface CustomProvider {
+  id: string
+  name: string
+  baseURL: string
+  defaultModel?: string
+  reasoningEffort?: string
+  hasApiKey: boolean
+  apiKeyPreview?: string
+}
+
+export interface EnginesState {
+  activeEngineId: string
+  engineType: 'acp' | 'native'
+  provider: string
+  providerName?: string
+  providerId?: string
+  baseURL?: string
+  hasApiKey: boolean
+  apiKeyPreview?: string
+  reasoningEffort?: string
+  defaultModel?: string
+  synthesisModel?: string
+  uiMode: 'simple' | 'complete'
+  agentBinary?: string
+  engines: AvailableEngine[]
+  customProviders?: CustomProvider[]
 }
 
 export interface UpdateInfo {
@@ -215,6 +372,10 @@ export type LicenseReason =
   | 'expired'
   | 'device_limit_reached'
   | 'no_identity'
+  | 'invalid_token'
+  | 'expired_token'
+  | 'invalid_activation_code'
+  | 'account_mismatch'
   | 'offline'
   | 'not_configured'
 
@@ -268,6 +429,10 @@ export interface FileDiffResponse {
   path: string
   oldText: string
   newText: string
+  /** Arquivo binário: diff textual não se aplica. */
+  binary?: boolean
+  /** Conteúdo grande foi cortado no backend. */
+  truncated?: boolean
 }
 
 export type ExecutionMode = 'ask' | 'full' | 'total'
@@ -280,6 +445,10 @@ export interface RuntimeConfig {
   agent: string
   autoUpdateCheck: boolean
   defaultExecutionMode: ExecutionMode
+  /** MCPs fora do prompt até serem ativados (reduz tokens por passo). */
+  nativeDynamicMCP?: boolean
+  /** Envia heartbeat e erros anonimizados ao servidor de licenças. */
+  telemetry?: boolean
 }
 
 export interface WorkspaceInstructionFile {

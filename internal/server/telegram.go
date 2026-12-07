@@ -185,10 +185,9 @@ func (s *Server) startAttachmentsCleanupLoop(maxAge time.Duration) {
 }
 
 func (s *Server) ListModels() []acp.ModelInfo {
-	if s.client == nil {
-		return nil
-	}
-	return s.client.Models()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.ActiveModels(ctx)
 }
 
 func (s *Server) SetConversationModel(convID, modelID string) error {

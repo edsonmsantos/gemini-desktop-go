@@ -308,14 +308,14 @@ func cleanArtifactInputPath(p string) string {
 	return target
 }
 
-// OpenArtifact abre com segurança um arquivo local de artefato, anexo ou screenshot
-// validado pelo servidor (rejeita qualquer caminho fora das pastas autorizadas).
+// OpenArtifact abre um arquivo local no app padrão do sistema. Aceita qualquer
+// caminho existente (inclusive fora dos diretórios de trabalho) e bloqueia
+// apenas alvos executáveis (.desktop, .sh, .exe...).
 func (a *App) OpenArtifact(path string) string {
 	if a.server == nil {
 		return "servidor indisponível"
 	}
-	target := cleanArtifactInputPath(path)
-	cleanPath, err := a.server.ValidateArtifactPath(target)
+	cleanPath, err := a.server.ResolveOpenablePath(cleanArtifactInputPath(path))
 	if err != nil {
 		return err.Error()
 	}
@@ -330,18 +330,7 @@ func (a *App) RevealArtifact(path string) string {
 	if a.server == nil {
 		return "servidor indisponível"
 	}
-	target := cleanArtifactInputPath(path)
-	if fi, err := os.Stat(target); err == nil {
-		if !fi.IsDir() {
-			target = filepath.Dir(target)
-		}
-	} else if os.IsNotExist(err) {
-		parent := filepath.Dir(target)
-		if fiParent, errParent := os.Stat(parent); errParent == nil && fiParent.IsDir() {
-			target = parent
-		}
-	}
-	cleanDir, err := a.server.ResolveAllowedPath(target, true)
+	cleanDir, err := a.server.ResolveRevealPath(cleanArtifactInputPath(path))
 	if err != nil {
 		return err.Error()
 	}
@@ -389,6 +378,7 @@ func (a *App) startup(ctx context.Context) {
 	a.server = server.NewServerV2(client, cfg.DefaultCWD, nil, st)
 	a.server.SetTempWorkspacesDir(cfg.GetTempWorkspacesDir())
 	a.server.SetNotificationsEnabled(cfg.NotificationsEnabled())
+	a.server.SetNativeDynamicMCP(cfg.NativeDynamicMCPEnabled())
 	a.server.SetTurnTimeout(cfg.TurnTimeout())
 	a.server.SetAgentBinary(cfg.Agent.Command)
 	a.server.SetPort(a.port)
@@ -401,22 +391,32 @@ func (a *App) startup(ctx context.Context) {
 	a.server.SetDeveloperMode(cfg.IsDeveloperMode())
 	a.server.SetUpdateChannel(cfg.GetUpdateChannel())
 	a.server.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
+	a.server.ConfigureEngine(cfg)
 	if cfgPath, err := config.ConfigFilePath(); err == nil {
 		a.server.SetConfigPath(cfgPath)
 	}
 	a.server.StartAutomation(cfg)
 
-	// Verificação de licença da conta Google.
+	// Verificação de licença da conta (híbrida: Google OAuth no agy/gemini ou e-mail + código de ativação nos demais motores).
 	if cfg.LicenseRequired() {
 		a.licenseVerifier = license.New(license.Options{
-			BaseURL:  cfg.GetLicenseBaseURL(),
-			Identity: license.IdentityForBinary(cfg.Agent.Command),
+			BaseURL:           cfg.GetLicenseBaseURL(),
+			IdentityWithToken: license.IdentityWithTokenForBinary(cfg.Agent.Command),
+			IsGoogleAgent:     a.server.IsGoogleEngine,
 		})
 		a.server.SetLicenseVerifier(a.licenseVerifier)
 	}
 
-	// Garante que o agy conheça o browser-bridge como MCP stdio (idempotente).
-	go a.server.EnsureBrowserBridgeMCP()
+	// Telemetria de saúde (heartbeat + erros anonimizados); opt-out em Configurações.
+	a.server.StartTelemetry(cfg, a.licenseVerifier)
+
+	// Garante que o agy conheça o browser-bridge, sincroniza o catálogo de MCPs e
+	// baixa pacotes de skills atribuídos ao grupo da licença.
+	go func() {
+		a.server.EnsureBrowserBridgeMCP()
+		a.server.SyncSharedMCP(context.Background())
+		_, _ = a.server.SyncSkillPacks(context.Background())
+	}()
 
 	// Gera token efêmero de autorização para a sessão da aplicação
 	sessionToken := server.GenerateSessionToken()
@@ -544,17 +544,21 @@ func (a *App) startup(ctx context.Context) {
 		_, _ = a.CheckForUpdate(true)
 	}()
 
-	// Valida a licença logo após o início, para que o frontend já encontre o
-	// estado correto no primeiro carregamento.
+	// Valida a licença imediatamente na inicialização (sem atraso artificial) e
+	// revalida periodicamente online para propagar suspensões/revogações antes
+	// do vencimento da janela offline.
 	go func() {
-		select {
-		case <-ctx.Done():
+		if a.licenseVerifier == nil {
 			return
-		case <-time.After(1 * time.Second):
 		}
-		if a.licenseVerifier != nil {
+		verifyAndBroadcast := func(refresh bool) {
 			verifyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			state := a.licenseVerifier.Verify(verifyCtx)
+			var state license.State
+			if refresh {
+				state = a.licenseVerifier.Refresh(verifyCtx)
+			} else {
+				state = a.licenseVerifier.Verify(verifyCtx)
+			}
 			cancel()
 			if state.Blocked() {
 				log.Printf("[license] acesso bloqueado: %s (%s) %s", state.Reason, state.Email, state.Error)
@@ -563,6 +567,19 @@ func (a *App) startup(ctx context.Context) {
 			}
 			if a.server != nil {
 				a.server.BroadcastLicenseStatus(state)
+			}
+		}
+
+		verifyAndBroadcast(false)
+
+		ticker := time.NewTicker(4 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				verifyAndBroadcast(true)
 			}
 		}
 	}()

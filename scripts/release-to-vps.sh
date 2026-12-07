@@ -166,6 +166,23 @@ info "Servidor de destino: ${CYAN}${ENDPOINT}${NC}"
 
 mkdir -p "$REPO_ROOT/build/bin"
 
+# 3.5. Validação fail-closed da chave pública Ed25519 embutida
+PUBKEY_FILE="$REPO_ROOT/internal/license/pubkey.txt"
+if [[ ! -f "$PUBKEY_FILE" ]]; then
+    error "Chave pública de licença ausente: $PUBKEY_FILE"
+    exit 1
+fi
+PUBKEY_VAL="$(tr -d '[:space:]' < "$PUBKEY_FILE")"
+if [[ -z "$PUBKEY_VAL" || "$PUBKEY_VAL" == "PLACEHOLDER_NAO_CONFIGURADA" ]]; then
+    error "internal/license/pubkey.txt contém placeholder ou está vazio. Preencha a chave pública Ed25519 da VPS antes do build."
+    exit 1
+fi
+if ! command -v base64 >/dev/null 2>&1 || [[ "$(printf '%s' "$PUBKEY_VAL" | base64 -d 2>/dev/null | wc -c)" -ne 32 ]]; then
+    error "internal/license/pubkey.txt inválido: deve decodificar para exatamente 32 bytes (Ed25519)."
+    exit 1
+fi
+success "Chave pública Ed25519 validada (${PUBKEY_VAL:0:12}...)"
+
 # 4. Compilação (se não for pulada)
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
     info "Compilando frontend Vite + React..."

@@ -88,6 +88,14 @@ fi
 command -v makensis >/dev/null 2>&1 || \
     fail "makensis (NSIS) não encontrado. Instale no Ubuntu/Debian com: sudo apt install -y nsis"
 
+PUBKEY_FILE="$REPO_ROOT/internal/license/pubkey.txt"
+[[ -f "$PUBKEY_FILE" ]] || fail "Chave pública de licença ausente: $PUBKEY_FILE"
+PUBKEY_VAL="$(tr -d '[:space:]' < "$PUBKEY_FILE")"
+[[ -n "$PUBKEY_VAL" && "$PUBKEY_VAL" != "PLACEHOLDER_NAO_CONFIGURADA" ]] || \
+    fail "internal/license/pubkey.txt contém placeholder ou está vazio."
+[[ "$(printf '%s' "$PUBKEY_VAL" | base64 -d 2>/dev/null | wc -c)" -eq 32 ]] || \
+    fail "internal/license/pubkey.txt inválido: deve decodificar para 32 bytes (Ed25519)."
+
 cd "$REPO_ROOT"
 
 # ------------------------------------------------------------------------------

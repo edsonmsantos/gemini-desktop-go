@@ -65,6 +65,15 @@ func Detect(agentBinary string) Status {
 			return Status{Determined: true, Authenticated: true, Source: "api-key", CheckedAt: now}
 		}
 		return Status{Determined: true, Authenticated: false, Source: "oauth-file", CheckedAt: now}
+
+	case "commandcode", "cmd":
+		if account, ok := readCommandCodeAuth(); ok {
+			return Status{Determined: true, Authenticated: true, Account: account, Source: "commandcode-auth", CheckedAt: now}
+		}
+		return Status{Determined: true, Authenticated: false, Source: "commandcode-auth", CheckedAt: now}
+
+	case "opencode":
+		return Status{Determined: false, Source: "opencode", CheckedAt: now}
 	}
 
 	return Status{Determined: false, Source: "unknown", CheckedAt: now}
@@ -115,6 +124,45 @@ func readOAuthCredential() (string, bool) {
 	return readGoogleAccount(home), true
 }
 
+// ReadOAuthIDToken lê o id_token (e o e-mail ativo) de ~/.gemini/oauth_creds.json.
+func ReadOAuthIDToken() (idToken, email string, ok bool) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", "", false
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".gemini", "oauth_creds.json"))
+	if err != nil {
+		return "", "", false
+	}
+	var creds struct {
+		IDToken string `json:"id_token"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil {
+		return "", "", false
+	}
+	tok := strings.TrimSpace(creds.IDToken)
+	email = readGoogleAccount(home)
+	if tok == "" {
+		return "", email, false
+	}
+	return tok, email, true
+}
+
+// ReadIDTokenForBinary devolve o id_token e o e-mail da conta logada para o
+// binário do agente configurado (agy prioriza keyring; gemini prioriza oauth_creds.json).
+func ReadIDTokenForBinary(agentBinary string) (idToken, email string, ok bool) {
+	if normalize(agentBinary) == "gemini" {
+		if tok, em, found := ReadOAuthIDToken(); found {
+			return tok, em, true
+		}
+		return ReadIDToken(CredentialTarget)
+	}
+	if tok, em, found := ReadIDToken(CredentialTarget); found {
+		return tok, em, true
+	}
+	return ReadOAuthIDToken()
+}
+
 // parseCredentialBlob extrai id_token e id_token_email do JSON gravado pelo agy
 // no keyring (Windows Credential Manager / Linux Secret Service).
 func parseCredentialBlob(blob []byte) (idToken, email string, ok bool) {
@@ -144,4 +192,26 @@ func readGoogleAccount(home string) string {
 		return ""
 	}
 	return strings.TrimSpace(parsed.Active)
+}
+
+func readCommandCodeAuth() (string, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".commandcode", "auth.json"))
+	if err != nil {
+		return "", false
+	}
+	var parsed struct {
+		APIKey   string `json:"apiKey"`
+		UserName string `json:"userName"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(parsed.APIKey) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(parsed.UserName), true
 }

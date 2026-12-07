@@ -14,7 +14,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null)
   const [isLoadingDiagnostics, setIsLoadingDiagnostics] = useState<boolean>(false)
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null)
-  const [selectedAgent, setSelectedAgent] = useState<'agy' | 'gemini'>('agy')
+  // O CLI 'gemini' é depreciado; o agy é o representante atual do Gemini.
+  const [selectedAgent, setSelectedAgent] = useState<'agy'>('agy')
   const [isFinishing, setIsFinishing] = useState<boolean>(false)
   const [isInstalling, setIsInstalling] = useState<boolean>(false)
   const [installError, setInstallError] = useState<string | null>(null)
@@ -28,11 +29,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     try {
       const data = await fetchDiagnostics()
       setDiagnostics(data)
-      if (data.agentBinary && data.agentBinary.toLowerCase().includes('gemini')) {
-        setSelectedAgent('gemini')
-      } else {
-        setSelectedAgent('agy')
-      }
+      setSelectedAgent('agy')
     } catch (err: unknown) {
       setDiagnosticsError(err instanceof Error ? err.message : 'Falha ao carregar diagnósticos')
     } finally {
@@ -673,37 +670,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   </div>
                 </label>
 
-                {/* Opção Gemini CLI */}
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 12,
-                    padding: 14,
-                    borderRadius: 12,
-                    backgroundColor: selectedAgent === 'gemini' ? 'rgba(66, 133, 244, 0.08)' : 'var(--bg-card)',
-                    border: `1.5px solid ${selectedAgent === 'gemini' ? 'var(--accent-blue)' : 'var(--border-card)'}`,
-                    cursor: 'pointer',
-                    transition: 'all 0.15s'
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="agentChoice"
-                    value="gemini"
-                    checked={selectedAgent === 'gemini'}
-                    onChange={() => setSelectedAgent('gemini')}
-                    style={{ marginTop: 3 }}
-                  />
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
-                    <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
-                      Gemini CLI (gemini)
-                    </span>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                      Agente padrão do Google com interface ACP direta e foco em tarefas rápidas.
-                    </span>
-                  </div>
-                </label>
               </div>
 
               {/* Nota de rodapé informativa */}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -72,4 +73,9 @@ func clearCache(path string) {
 // cacheValid indica se o recibo ainda cobre a janela offline.
 func cacheValid(receipt Receipt, now time.Time) bool {
 	return receipt.Licensed && receipt.ValidUntilTime().After(now)
+}
+
+// isLegacyReceipt marca recibos persistidos sem deviceId (emissão antiga).
+func isLegacyReceipt(receipt Receipt) bool {
+	return strings.TrimSpace(receipt.DeviceID) == ""
 }

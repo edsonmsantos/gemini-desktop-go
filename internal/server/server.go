@@ -28,11 +28,16 @@ import (
 	"geminidesktop-go/internal/agentauth"
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/license"
+	"geminidesktop-go/internal/llmcred"
 	"geminidesktop-go/internal/mcp"
 	"geminidesktop-go/internal/scheduler"
+	"geminidesktop-go/internal/skillpacks"
 	"geminidesktop-go/internal/skills"
+	"geminidesktop-go/internal/skillvault"
 	"geminidesktop-go/internal/store"
 	"geminidesktop-go/internal/telegram"
+	"geminidesktop-go/internal/telemetry"
+	"geminidesktop-go/internal/tools"
 	"geminidesktop-go/internal/updater"
 
 	"github.com/edsonmsantos/browser-bridge/policymgr"
@@ -43,6 +48,10 @@ import (
 
 // ErrPathIsDir é retornado por ValidateArtifactPath quando o caminho informado é um diretório
 var ErrPathIsDir = errors.New("o caminho especificado é um diretório")
+
+// ErrBlockedExecutable é retornado ao tentar abrir um arquivo cuja extensão o
+// sistema operacional executaria/instalaria diretamente (.desktop, .sh, .exe...).
+var ErrBlockedExecutable = errors.New("tipo de arquivo executável não permitido para abertura direta")
 
 // GenerateSessionToken gera um token criptográfico efêmero para a sessão atual
 func GenerateSessionToken() string {
@@ -101,11 +110,24 @@ type Server struct {
 	wsClients map[*websocket.Conn]bool
 	writeMu   sync.Mutex // serializa writes WS (gorilla exige um único writer por conn)
 
-	skillsMu      sync.Mutex
-	skillsCache   map[string]skillsCacheEntry
-	userSkillsDir string
+	skillsMu       sync.Mutex
+	skillsCache    map[string]skillsCacheEntry
+	userSkillsDir  string
+	skillPacksDir  string
+	skillPacksMgr  *skillpacks.Manager
+	skillPacksOnce sync.Once
+	skillVault     *skillvault.Vault
+	skillVaultOnce sync.Once
 
 	notifications bool
+	// telemetry envia heartbeats/eventos anonimizados (nil = desativado).
+	telemetry *telemetry.Collector
+	// nativeDynamicMCP mantém os MCPs executáveis mas fora do prompt até serem
+	// ativados pela ferramenta mcp_tools (reduz drasticamente os tokens/passo).
+	nativeDynamicMCP bool
+	// notifyMu deduplica notificações de intervenção (mesmo pedido não repete).
+	notifyMu   sync.Mutex
+	notifySeen map[string]time.Time
 
 	agentBinary string
 	port        int
@@ -123,11 +145,11 @@ type Server struct {
 	mcpMu     sync.Mutex
 	mcpCache  mcpCacheEntry
 
-	devMu         sync.RWMutex
-	developerMode bool
-	updateChannel string
+	devMu                sync.RWMutex
+	developerMode        bool
+	updateChannel        string
 	defaultExecutionMode string
-	configPath    string
+	configPath           string
 
 	agentAuthMu   sync.Mutex
 	agentAuthBusy bool
@@ -144,12 +166,124 @@ type Server struct {
 	updaterError  string
 	checkUpdateFn func() (*updater.UpdateInfo, error)
 
-	scheduler          *scheduler.Scheduler
-	telegramBot        *telegram.Bot
-	attachmentsStopCh  chan struct{}
+	scheduler         *scheduler.Scheduler
+	telegramBot       *telegram.Bot
+	attachmentsStopCh chan struct{}
 
 	tgSentMu    sync.Mutex
 	tgSentMedia map[string]map[string]bool // convID ("*" = ativo sem convID) -> cleanPath -> true
+
+	engineMu   sync.RWMutex
+	engineType string // "acp" | "native"
+	// steeringMu protege a fila de prompts enviados durante um turno (steering).
+	steeringMu     sync.Mutex
+	steerQueues    map[string][]steerItem
+	engineProvider string // "deepseek" | "commandcode" | "custom" | "stivetec"
+	engineBaseURL  string
+	// synthesisModel ativa a etapa final de síntese (resposta sem ferramentas).
+	synthesisModel string
+	// Cliente do modo "Tokens Stivetec" (credencial provisionada pelo backend).
+	stivetecClient     *llmcred.Client
+	stivetecOnce       sync.Once
+	engineAPIKey       string
+	engineDefaultModel string
+	reasoningEffort    string
+	uiMode             string
+	nativeMCP          *mcp.NativeManager
+	nativeCancels      map[string]nativeCancelEntry
+	nativeTurnLocks    map[string]*sync.Mutex
+	nativePerms        map[string]chan bool
+	nativeQuestions    map[string]chan tools.AskUserResult
+}
+
+type nativeCancelEntry struct {
+	token  uint64
+	cancel context.CancelFunc
+}
+
+// steerItem é um prompt enviado enquanto um turno estava em execução. Ele é
+// executado como o próximo turno assim que o turno corrente termina.
+type steerItem struct {
+	Text  string
+	Files []string
+}
+
+// enqueueSteer adiciona um prompt à fila de steering da conversa.
+func (s *Server) enqueueSteer(convID, text string, files []string) {
+	s.steeringMu.Lock()
+	if s.steerQueues == nil {
+		s.steerQueues = make(map[string][]steerItem)
+	}
+	s.steerQueues[convID] = append(s.steerQueues[convID], steerItem{Text: text, Files: files})
+	s.steeringMu.Unlock()
+}
+
+// clearSteerQueue descarta prompts pendentes da conversa.
+func (s *Server) clearSteerQueue(convID string) {
+	s.steeringMu.Lock()
+	delete(s.steerQueues, convID)
+	s.steeringMu.Unlock()
+}
+
+// popSteer retira o próximo prompt pendente da conversa.
+func (s *Server) popSteer(convID string) (steerItem, bool) {
+	s.steeringMu.Lock()
+	defer s.steeringMu.Unlock()
+	q := s.steerQueues[convID]
+	if len(q) == 0 {
+		return steerItem{}, false
+	}
+	item := q[0]
+	if len(q) == 1 {
+		delete(s.steerQueues, convID)
+	} else {
+		s.steerQueues[convID] = q[1:]
+	}
+	return item, true
+}
+
+// hasPendingSteer informa se há prompt enfileirado aguardando execução.
+func (s *Server) hasPendingSteer(convID string) bool {
+	s.steeringMu.Lock()
+	defer s.steeringMu.Unlock()
+	return len(s.steerQueues[convID]) > 0
+}
+
+// acpTurnRunning informa se o motor ACP tem um turno em andamento na conversa.
+// O cliente ACP registra o canal do prompt ativo por sessão.
+func (s *Server) acpTurnRunning(convID string) bool {
+	if s.client == nil || s.store == nil {
+		return false
+	}
+	conv, err := s.store.GetConversation(convID)
+	if err != nil || conv == nil {
+		return false
+	}
+	sessID := conv.ACPSessionID
+	if sessID == "" || strings.HasPrefix(sessID, "native-") {
+		return false
+	}
+	return s.client.IsPrompting(sessID)
+}
+
+// turnRunning informa se há um turno efetivamente em execução para a conversa.
+// Inclui o motor ACP (que não usa nativeCancels). NÃO considera a fila de
+// steering: runQueuedSteer usa esta função como guarda antes de consumir a fila.
+func (s *Server) turnRunning(convID string) bool {
+	s.engineMu.RLock()
+	_, ok := s.nativeCancels[convID]
+	s.engineMu.RUnlock()
+	if ok {
+		return true
+	}
+	return s.acpTurnRunning(convID)
+}
+
+// hasWorkPending informa se a conversa ainda tem trabalho pela frente: um turno
+// em execução ou prompt de steering na fila. Usado pelo endpoint de estado para
+// a UI manter o indicador de trabalho na virada entre turnos encadeados.
+func (s *Server) hasWorkPending(convID string) bool {
+	return s.turnRunning(convID) || s.hasPendingSteer(convID)
 }
 
 type mcpCacheEntry struct {
@@ -191,6 +325,7 @@ func NewServerV2(client *acp.Client, defaultCwd string, staticFS fs.FS, st *stor
 		mcpClient:         mcp.NewClient("agy"),
 		updateChannel:     "stable",
 		tgSentMedia:       make(map[string]map[string]bool),
+		notifySeen:        make(map[string]time.Time),
 	}
 
 	if s.client != nil {
@@ -224,6 +359,13 @@ func (s *Server) StopAutomation() {
 	if s.telegramBot != nil {
 		s.telegramBot.Stop()
 	}
+	s.engineMu.Lock()
+	nm := s.nativeMCP
+	s.nativeMCP = nil
+	s.engineMu.Unlock()
+	if nm != nil {
+		nm.Close()
+	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
 	}
@@ -252,6 +394,9 @@ func (s *Server) getTempWorkspacesDir() string {
 // clientOrError responde 503 se o agente ACP não está disponível (ex.: falha
 // ao iniciar o processo). Retorna true se é seguro usar s.client.
 func (s *Server) clientOrError(w http.ResponseWriter) bool {
+	if s.IsNativeEngine() {
+		return true
+	}
 	if s.client == nil {
 		http.Error(w, "agente ACP indisponível (falha ao iniciar o agente)", http.StatusServiceUnavailable)
 		return false
@@ -262,6 +407,43 @@ func (s *Server) clientOrError(w http.ResponseWriter) bool {
 // SetNotificationsEnabled liga/desliga notificações nativas de fim de turno
 func (s *Server) SetNotificationsEnabled(enabled bool) {
 	s.notifications = enabled
+}
+
+// SetNativeDynamicMCP liga/desliga os MCPs dinâmicos no motor nativo.
+func (s *Server) SetNativeDynamicMCP(enabled bool) {
+	s.nativeDynamicMCP = enabled
+}
+
+// SetTelemetry injeta o coletor de telemetria (nil desativa o envio).
+func (s *Server) SetTelemetry(c *telemetry.Collector) {
+	s.mu.Lock()
+	s.telemetry = c
+	s.mu.Unlock()
+}
+
+// TelemetryConfigured informa se o coletor de telemetria está ativo.
+func (s *Server) TelemetryConfigured() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.telemetry != nil
+}
+
+// reportTelemetry registra um evento de erro anonimizado (no-op se desligado).
+func (s *Server) reportTelemetry(kind, message string) {
+	s.mu.Lock()
+	c := s.telemetry
+	s.mu.Unlock()
+	if c == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), telemetry.RequestTimeout)
+	defer cancel()
+	c.ReportEvent(ctx, kind, message)
+}
+
+// NativeDynamicMCPEnabled informa se o catálogo MCP do motor nativo é dinâmico.
+func (s *Server) NativeDynamicMCPEnabled() bool {
+	return s.nativeDynamicMCP
 }
 
 // SetAgentBinary define o nome ou caminho do binário do agente ACP configurado
@@ -293,6 +475,22 @@ func (s *Server) SetTurnTimeout(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turnTimeout = d
+}
+
+// sessionInitTimeout é o limite para criar/retomar uma sessão ACP (session/new,
+// session/load). Agentes como o commandcode inicializam TODOS os servidores MCP
+// antes de responder session/new; se um MCP estiver lento ou travado, o próprio
+// agente só conclui no seu timeout interno (~80s). Um limite curto aqui era
+// interpretado pelo usuário como "o tempo expirou" antes de o agente terminar.
+const sessionInitTimeout = 120 * time.Second
+
+// sessionInitCtx deriva um contexto com sessionInitTimeout para criar/retomar
+// uma sessão ACP, usando o contexto do pai (ou Background quando nil).
+func sessionInitCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, sessionInitTimeout)
 }
 
 // SetBrowserBridge configura a porta e o caminho do token da ponte do navegador
@@ -402,6 +600,21 @@ func validateImageFile(path string) error {
 }
 
 func (s *Server) ensureActiveSession(ctx context.Context, conv *store.Conversation) (string, error) {
+	if s.IsNativeEngine() {
+		sessID := conv.ACPSessionID
+		if !strings.HasPrefix(sessID, "native-") {
+			sessID = "native-" + conv.ID
+			if s.store != nil {
+				_ = s.store.UpdateConversationACPSession(conv.ID, sessID)
+			}
+		}
+		s.convMu.Lock()
+		s.convSessions[conv.ID] = sessID
+		s.sessConvs[sessID] = conv.ID
+		s.convMu.Unlock()
+		return sessID, nil
+	}
+
 	if s.client == nil {
 		return "", errors.New("agente ACP indisponível (falha ao iniciar o agente)")
 	}
@@ -581,10 +794,15 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("POST /api/agent/install", s.handleAgentInstall)
 	s.mux.HandleFunc("GET /api/license", s.handleLicense)
 	s.mux.HandleFunc("POST /api/license/refresh", s.handleLicenseRefresh)
+	s.mux.HandleFunc("POST /api/license/activate", s.handleLicenseActivate)
 	s.mux.HandleFunc("GET /api/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/models", s.handleModels)
 	s.mux.HandleFunc("GET /api/workspaces", s.handleWorkspaces)
 	s.mux.HandleFunc("GET /api/skills", s.handleSkills)
+	s.mux.HandleFunc("POST /api/skills/sync", s.handleSyncSkillPacks)
+	s.mux.HandleFunc("POST /api/skills/packs/{slug}/toggle", s.handleToggleSkillPack)
+	s.mux.HandleFunc("POST /api/skills/vault", s.handleSaveSkillVaultSecret)
+	s.mux.HandleFunc("DELETE /api/skills/vault", s.handleDeleteSkillVaultSecret)
 	s.mux.HandleFunc("GET /api/mcp", s.handleListMCP)
 	s.mux.HandleFunc("POST /api/mcp/{name}/toggle", s.handleToggleMCP)
 	s.mux.HandleFunc("GET /api/search", s.handleSearch)
@@ -596,6 +814,10 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("POST /api/open-url", s.handleOpenURL)
 	s.mux.HandleFunc("POST /api/artifacts/open", s.handleOpenArtifact)
 	s.mux.HandleFunc("POST /api/artifacts/reveal", s.handleRevealArtifact)
+	s.mux.HandleFunc("GET /api/open-with", s.handleListOpenWith)
+	s.mux.HandleFunc("POST /api/open-with", s.handleOpenWith)
+	s.mux.HandleFunc("GET /api/conversations/{id}/goal", s.handleGetGoal)
+	s.mux.HandleFunc("POST /api/conversations/{id}/goal", s.handleSetGoal)
 	s.mux.HandleFunc("POST /api/files/content", s.handleFileContent)
 	s.mux.HandleFunc("POST /api/sources/resolve", s.handleResolveSources)
 
@@ -637,6 +859,9 @@ func (s *Server) setupRoutes() {
 	// Modo Desenvolvedor e Configurações de Runtime
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("POST /api/config", s.handleUpdateConfig)
+	s.mux.HandleFunc("GET /api/engines", s.handleGetEngines)
+	s.mux.HandleFunc("POST /api/engines/select", s.handleSelectEngine)
+	s.mux.HandleFunc("POST /api/question/respond", s.handleQuestionRespond)
 
 	// Atualizações (Updater)
 	s.mux.HandleFunc("GET /api/updater/status", s.handleUpdaterStatus)
@@ -646,6 +871,15 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/logs/path", s.handleLogsPath)
 	s.mux.HandleFunc("GET /api/logs/tail", s.handleLogsTail)
 	s.mux.HandleFunc("POST /api/logs/reveal", s.handleLogsReveal)
+
+	// Provedores personalizados (CRUD)
+	s.mux.HandleFunc("GET /api/providers/custom", s.handleListCustomProviders)
+	s.mux.HandleFunc("POST /api/providers/custom", s.handleUpsertCustomProvider)
+	s.mux.HandleFunc("DELETE /api/providers/custom/{id}", s.handleDeleteCustomProvider)
+
+	// Modo "Tokens Stivetec": status, consumo e sincronização de credencial.
+	s.mux.HandleFunc("GET /api/stivetec/status", s.handleStivetecStatus)
+	s.mux.HandleFunc("POST /api/stivetec/sync", s.handleStivetecSync)
 
 	// Arquivos de instruções do workspace (GEMINI.md / AGENTS.md)
 	s.mux.HandleFunc("GET /api/workspace/instruction-file", s.handleGetWorkspaceInstructionFile)
@@ -670,6 +904,9 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("GET /api/conversations/{id}/capabilities", s.handleConversationCapabilities)
 	s.mux.HandleFunc("POST /api/conversations/{id}/mode", s.handleConversationMode)
 	s.mux.HandleFunc("POST /api/conversations/{id}/prompt", s.handleConversationPrompt)
+	s.mux.HandleFunc("POST /api/conversations/{id}/compact", s.handleConversationCompact)
+	s.mux.HandleFunc("POST /api/conversations/{id}/plan", s.handleConversationPlan)
+	s.mux.HandleFunc("GET /api/conversations/{id}/state", s.handleConversationState)
 	s.mux.HandleFunc("POST /api/conversations/{id}/regenerate", s.handleConversationRegenerate)
 	s.mux.HandleFunc("POST /api/conversations/{id}/resume", s.handleConversationResume)
 
@@ -732,10 +969,10 @@ func (s *Server) handleAgentInfo(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/models
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	if !s.clientOrError(w) {
+	if !s.IsNativeEngine() && !s.clientOrError(w) {
 		return
 	}
-	models := s.client.Models()
+	models := s.ActiveModels(r.Context())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(models)
 }
@@ -760,9 +997,13 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 
 // SkillsResponse formato de resposta de GET /api/skills
 type SkillsResponse struct {
-	Skills       []skills.Skill `json:"skills"`
-	UserDir      string         `json:"userDir"`
-	WorkspaceDir *string        `json:"workspaceDir"`
+	Skills       []skills.Skill         `json:"skills"`
+	UserDir      string                 `json:"userDir"`
+	WorkspaceDir *string                `json:"workspaceDir"`
+	Groups       []skillpacks.GroupInfo `json:"groups,omitempty"`
+	Packs        []skillpacks.PackState `json:"packs,omitempty"`
+	LastSyncAt   *time.Time             `json:"lastSyncAt,omitempty"`
+	SyncError    string                 `json:"syncError,omitempty"`
 }
 
 // GET /api/skills?cwd=<path>
@@ -790,7 +1031,14 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cacheKey := userDir + "|" + wsDirToScan
+	var packState skillpacks.State
+	var managedDirs []skills.ManagedDir
+	if mgr := s.skillPacksManager(); mgr != nil {
+		packState = mgr.Status()
+		managedDirs = mgr.ActiveManagedDirs()
+	}
+
+	cacheKey := userDir + "|" + wsDirToScan + "|" + packState.SyncHash
 
 	s.skillsMu.Lock()
 	if entry, found := s.skillsCache[cacheKey]; found && time.Now().Before(entry.expiresAt) {
@@ -801,12 +1049,17 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 			Skills:       skillsCopy,
 			UserDir:      userDir,
 			WorkspaceDir: workspaceDir,
+			Groups:       packState.Groups,
+			Packs:        packState.Packs,
+			LastSyncAt:   packState.LastSyncAt,
+			SyncError:    packState.LastError,
 		})
 		return
 	}
 	s.skillsMu.Unlock()
 
 	scanner := skills.Scanner{
+		ManagedDirs:  managedDirs,
 		UserDir:      userDir,
 		WorkspaceDir: wsDirToScan,
 	}
@@ -814,6 +1067,7 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []skills.Skill{}
 	}
+	s.annotateSkillSecrets(list)
 
 	s.skillsMu.Lock()
 	s.skillsCache[cacheKey] = skillsCacheEntry{
@@ -827,6 +1081,10 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 		Skills:       list,
 		UserDir:      userDir,
 		WorkspaceDir: workspaceDir,
+		Groups:       packState.Groups,
+		Packs:        packState.Packs,
+		LastSyncAt:   packState.LastSyncAt,
+		SyncError:    packState.LastError,
 	})
 }
 
@@ -834,6 +1092,10 @@ var mcpNameRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // GET /api/mcp
 func (s *Server) handleListMCP(w http.ResponseWriter, r *http.Request) {
+	if s.IsNativeEngine() || !s.IsGoogleEngine() {
+		s.handleListSharedMCP(w, r)
+		return
+	}
 	// Garante o registro do browser-bridge no agy ao abrir a aba MCP.
 	s.EnsureBrowserBridgeMCP()
 
@@ -902,6 +1164,11 @@ func (s *Server) handleToggleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.IsNativeEngine() || !s.IsGoogleEngine() {
+		s.handleToggleSharedMCP(w, r, name, req.Enable)
+		return
+	}
+
 	s.mcpMu.Lock()
 	client := s.mcpClient
 	if client == nil {
@@ -930,6 +1197,16 @@ func (s *Server) handleToggleMCP(w http.ResponseWriter, r *http.Request) {
 	s.mcpMu.Lock()
 	s.mcpCache = mcpCacheEntry{}
 	s.mcpMu.Unlock()
+
+	// Também sincroniza o toggle no catálogo compartilhado (~/.geminidesktop/mcp.json)
+	if shared, lerr := mcp.LoadSharedConfig(""); lerr == nil {
+		for i := range shared.Servers {
+			if shared.Servers[i].Name == name {
+				shared.Servers[i].Enabled = req.Enable
+			}
+		}
+		_ = mcp.SaveSharedConfig("", shared)
+	}
 
 	// Re-lista para retornar o status atualizado
 	updatedList, err := client.List(r.Context())
@@ -1022,31 +1299,57 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
+	var (
+		sessID        string
+		effectiveMode string
+		agentTag      = "acp"
+	)
+	if s.IsNativeEngine() {
+		sessID = "native-" + convID
+		agentTag = "native"
+		effectiveMode = req.ModeID
+		if effectiveMode == "" {
+			effectiveMode = s.GetDefaultExecutionMode()
+		}
+	} else {
+		if !s.clientOrError(w) {
+			return
+		}
+		ctx, cancel := sessionInitCtx(r.Context())
+		defer cancel()
 
-	sessID, err := s.client.NewSession(ctx, cwd)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+		start := time.Now()
+		var err error
+		sessID, err = s.client.NewSession(ctx, cwd)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				log.Printf("[acp] session/new excedeu %s (agente %s): inicialização dos MCPs travada",
+					sessionInitTimeout, s.agentBinary)
+				http.Error(w, "o agente demorou demais para inicializar a sessão (um servidor MCP pode estar travado)", http.StatusGatewayTimeout)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if d := time.Since(start); d > 3*time.Second {
+			log.Printf("[acp] session/new levou %s (MCPs lentos?)", d.Round(time.Millisecond))
+		}
 
-	if req.ModelID != "" {
-		_ = s.client.SetModel(ctx, sessID, req.ModelID)
-	}
+		if req.ModelID != "" {
+			_ = s.client.SetModel(ctx, sessID, req.ModelID)
+		}
 
-	// Tipo de execução: o cliente pode escolher por conversa; sem escolha,
-	// aplica o padrão global ("ask" -> modo "default", "full" -> "auto").
-	effectiveMode := req.ModeID
-	if effectiveMode == "" {
-		effectiveMode = config.AgentModeForExecution(s.GetDefaultExecutionMode())
+		effectiveMode = req.ModeID
+		if effectiveMode == "" {
+			effectiveMode = config.AgentModeForBinary(s.agentBinary, s.GetDefaultExecutionMode())
+		}
+		_ = s.client.SetMode(ctx, sessID, effectiveMode)
 	}
-	_ = s.client.SetMode(ctx, sessID, effectiveMode)
 
 	conv := &store.Conversation{
 		ID:           convID,
 		Title:        "",
-		Agent:        "acp",
+		Agent:        agentTag,
 		ModelID:      req.ModelID,
 		ModeID:       effectiveMode,
 		CWD:          cwd,
@@ -1141,7 +1444,7 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 	}
 
 	conv, err := s.store.GetConversation(id)
-	if err == nil && conv.ACPSessionID != "" {
+	if err == nil && s.client != nil && conv.ACPSessionID != "" && !strings.HasPrefix(conv.ACPSessionID, "native-") {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = s.client.CloseSession(ctx, conv.ACPSessionID)
 		cancel()
@@ -1220,21 +1523,32 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	}
 
 	if req.ModelID != nil && *req.ModelID != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		err := s.client.SetModel(ctx, conv.ACPSessionID, *req.ModelID)
-		cancel()
+		if !s.IsNativeEngine() {
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			err := s.client.SetModel(ctx, conv.ACPSessionID, *req.ModelID)
+			cancel()
 
-		if errors.Is(err, acp.ErrModelNotSupported) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotImplemented)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "agente não suporta seleção de modelo",
-			})
-			return
-		}
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			if errors.Is(err, acp.ErrModelNotSupported) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotImplemented)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": "agente não suporta seleção de modelo",
+				})
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		} else {
+			// Rejeita IDs de outro motor (ex.: "opencode/..." após trocar para a
+			// API da DeepSeek) no momento em que são escolhidos, em vez de deixar
+			// o turno falhar depois com HTTP 400 do provedor.
+			valid := s.resolveNativeModel(r.Context(), s.newNativeProvider(), *req.ModelID)
+			if !strings.EqualFold(valid, *req.ModelID) {
+				http.Error(w, "modelo incompatível com o motor ativo: "+*req.ModelID, http.StatusBadRequest)
+				return
+			}
 		}
 		_ = s.store.UpdateConversationModel(id, *req.ModelID)
 	}
@@ -1245,9 +1559,6 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 
 // GET /api/conversations/{id}/capabilities
 func (s *Server) handleConversationCapabilities(w http.ResponseWriter, r *http.Request) {
-	if !s.clientOrError(w) {
-		return
-	}
 	id := r.PathValue("id")
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -1257,6 +1568,39 @@ func (s *Server) handleConversationCapabilities(w http.ResponseWriter, r *http.R
 	conv, err := s.store.GetConversation(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+
+	if s.IsNativeEngine() {
+		currentMode := conv.ModeID
+		if currentMode == "" {
+			currentMode = s.GetDefaultExecutionMode()
+		}
+		planActive, _ := s.store.GetPlanActive(id)
+		var tokenSnap any
+		if raw, err := s.store.GetTokenSnapshotJSON(id); err == nil && raw != "" {
+			_ = json.Unmarshal([]byte(raw), &tokenSnap)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"modes": acp.ModesInfo{
+				CurrentModeID: currentMode,
+				Current:       currentMode,
+				AvailableModes: []acp.ModeInfo{
+					{ID: "ask", Name: "Perguntar antes", Description: "Solicita aprovação antes de editar arquivos ou rodar comandos"},
+					{ID: "full", Name: "Edições automáticas", Description: "Edita arquivos automaticamente e pede confirmação para comandos"},
+					{ID: "total", Name: "Acesso total", Description: "Executa ferramentas sem confirmação manual"},
+				},
+			},
+			"tier":          nil,
+			"configOptions": []acp.ConfigOption{},
+			"planActive":    planActive,
+			"tokenUsage":    tokenSnap,
+		})
+		return
+	}
+
+	if !s.clientOrError(w) {
 		return
 	}
 
@@ -1293,9 +1637,6 @@ func (s *Server) handleConversationCapabilities(w http.ResponseWriter, r *http.R
 
 // POST /api/conversations/{id}/mode {modeId}
 func (s *Server) handleConversationMode(w http.ResponseWriter, r *http.Request) {
-	if !s.clientOrError(w) {
-		return
-	}
 	id := r.PathValue("id")
 	if s.store == nil {
 		http.Error(w, "store não configurado", http.StatusInternalServerError)
@@ -1317,6 +1658,20 @@ func (s *Server) handleConversationMode(w http.ResponseWriter, r *http.Request) 
 	conv, err := s.store.GetConversation(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+
+	if s.IsNativeEngine() {
+		_ = s.store.UpdateConversationMode(id, req.ModeID)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": "ok",
+			"modeId": req.ModeID,
+		})
+		return
+	}
+
+	if !s.clientOrError(w) {
 		return
 	}
 
@@ -1383,6 +1738,23 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Steering: com um turno ativo, o prompt entra na fila e vira o próximo turno
+	// quando o atual terminar (o usuário não precisa esperar para "continuar").
+	if s.turnRunning(id) && len(req.Files) == 0 {
+		s.enqueueSteer(id, req.Text, req.Files)
+		s.BroadcastEvent(map[string]interface{}{
+			"type":           "steer_queued",
+			"conversationId": id,
+			"text":           req.Text,
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status":         "queued",
+			"conversationId": id,
+		})
+		return
+	}
+
 	contentBlocks, metaJSON, invalidFiles, err := buildPromptContentBlocks(req.Text, req.Files)
 	if len(invalidFiles) > 0 {
 		w.Header().Set("Content-Type", "application/json")
@@ -1405,8 +1777,21 @@ func (s *Server) handleConversationPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Se for a 1ª mensagem e a conversa estiver sem título, define título com os primeiros ~60 caracteres
 	trimmedText := strings.TrimSpace(req.Text)
+	// Comandos locais do harness nativo (/compact, /plan)
+	if s.IsNativeEngine() && len(req.Files) == 0 && (trimmedText == "/compact" || strings.HasPrefix(trimmedText, "/compact ") || trimmedText == "/plan" || strings.HasPrefix(trimmedText, "/plan ")) {
+		handled, rewritten := s.handleNativeSlashCommand(w, conv, sessID, trimmedText)
+		if handled {
+			return
+		}
+		if rewritten != "" {
+			req.Text = rewritten
+			trimmedText = rewritten
+			contentBlocks = []interface{}{map[string]string{"type": "text", "text": rewritten}}
+		}
+	}
+
+	// Se for a 1ª mensagem e a conversa estiver sem título, define título com os primeiros ~60 caracteres
 	if conv.Title == "" {
 		title := trimmedText
 		if title == "" && len(req.Files) > 0 {
@@ -1446,8 +1831,9 @@ func (s *Server) startTurn(id, sessID string, contentBlocks []interface{}, event
 }
 
 func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interface{}, eventCh chan acp.Event, obs *TurnObserver) {
+	isNative := s.IsNativeEngine()
 	// Panic em goroutine própria CRASHA o processo (sem recover do net/http)
-	if s.client == nil {
+	if !isNative && s.client == nil {
 		ev := acp.Event{Type: "error", ConversationID: id, Error: &acp.ErrorEvent{Msg: "agente ACP indisponível (falha ao iniciar o agente)"}}
 		select {
 		case eventCh <- ev:
@@ -1463,6 +1849,7 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 	var turnText strings.Builder
 	var lastErr string
 	var stopReason string
+	var terminalEmitted bool
 	var shotMu sync.Mutex
 	var screenshots []string
 	var shotWG sync.WaitGroup
@@ -1476,7 +1863,14 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 		}
 	}
 
+	// consumerDone fecha quando o consumidor de eventos terminou de processar
+	// (incluindo o broadcast do turn_done). O encadeamento do steering espera
+	// isso para não esvaziar a fila antes de o turn_done ser publicado — senão
+	// a UI recebia queuePending=false e apagava o indicador de trabalho.
+	consumerDone := make(chan struct{})
+
 	go func() {
+		defer close(consumerDone)
 		for ev := range eventCh {
 			ev.ConversationID = id
 
@@ -1575,30 +1969,74 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 						obs.OnPermission(*ev.PermissionRequest)
 					}
 				}
+				if ev.PermissionRequest != nil && (obs == nil || !obs.AutoApprovePermissions) {
+					s.notifyIntervention("perm:"+ev.PermissionRequest.CallID, "Gemini Desktop · aguardando você",
+						"Aprovação de ferramenta pendente. Volte ao app para prosseguir.")
+				}
+
+			case "user_question":
+				if ev.UserQuestion != nil {
+					title := ev.UserQuestion.Title
+					if title == "" && len(ev.UserQuestion.Questions) > 0 {
+						title = ev.UserQuestion.Questions[0].Question
+					}
+					s.notifyIntervention("question:"+ev.UserQuestion.CallID, "Gemini Desktop · aguardando você",
+						snippetOf(title))
+				}
 
 			case "turn_done":
 				if ev.TurnDone != nil {
 					stopReason = ev.TurnDone.StopReason
+					terminalEmitted = true
 					if persist {
 						_ = s.store.UpdateAssistantTurnDone(id, ev.TurnDone.StopReason)
 					}
 					if s.notifications && ev.TurnDone.StopReason == "end_turn" {
 						go s.desktopNotify("Gemini Desktop", snippetOf(turnText.String()))
 					}
+					// Se há steering na fila, o próximo turno começa logo em seguida:
+					// avisa a UI para manter o indicador de trabalho, evitando a
+					// janela muda entre turnos em que parecia ter travado.
+					if s.hasPendingSteer(id) {
+						ev.TurnDone.QueuePending = true
+					}
 				}
 			case "error":
 				if ev.Error != nil {
 					lastErr = ev.Error.Msg
+					terminalEmitted = true
 					saveMsg(&store.Message{
 						ConversationID: id,
 						Role:           "error",
 						Content:        ev.Error.Msg,
 					})
+					// Telemetria: só a mensagem, já anonimizada pelo coletor.
+					if !isNative {
+						go s.reportTelemetry("agent_error", ev.Error.Msg)
+					}
 				}
 			}
 
 			// Broadcast WebSocket
 			s.Broadcast(ev)
+		}
+
+		// Rede de segurança: se o turno terminou sem evento terminal (ex.: ctx
+		// expirado no topo do loop de passos, que retorna sem emitir), a UI
+		// continuaria "processando" indefinidamente. Emite turn_done uma vez.
+		if !terminalEmitted {
+			if stopReason == "" {
+				stopReason = "end_turn"
+			}
+			s.Broadcast(acp.Event{
+				Type:           "turn_done",
+				SessionID:      sessID,
+				ConversationID: id,
+				TurnDone:       &acp.TurnDone{StopReason: stopReason},
+			})
+			if persist {
+				_ = s.store.UpdateAssistantTurnDone(id, stopReason)
+			}
 		}
 
 		// Turno encerrado com erro sem turn_done: avisa também
@@ -1638,7 +2076,6 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 
 	// Dispara o turno de forma assíncrona
 	go func() {
-		defer close(eventCh)
 		var ctx context.Context
 		var cancel context.CancelFunc
 		if turnTimeout > 0 {
@@ -1648,9 +2085,32 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 		}
 		defer cancel()
 
+		if isNative {
+			var conv *store.Conversation
+			if s.store != nil {
+				conv, _ = s.store.GetConversation(id)
+			}
+			if conv == nil {
+				conv = &store.Conversation{ID: id, CWD: s.defaultCWD, ACPSessionID: sessID}
+			}
+			s.runNativeTurn(ctx, conv, sessID, "", contentBlocks, eventCh, obs)
+			// Fecha o canal para o consumidor drenar e publicar o turn_done (com
+			// queuePending correto). Só depois a fila é consumida, para a UI não
+			// receber queuePending=false e apagar o indicador de trabalho.
+			close(eventCh)
+			<-consumerDone
+			s.runQueuedSteer(id)
+			return
+		}
+
 		if err := s.client.PromptSessionWithContent(ctx, sessID, contentBlocks, eventCh); err != nil {
 			log.Printf("[conversation prompt error] %v", err)
 		}
+		close(eventCh)
+		// Encadeia prompts enfileirados (steering) após o turno terminar —
+		// somente depois do consumidor ter publicado o turn_done.
+		<-consumerDone
+		s.runQueuedSteer(id)
 	}()
 }
 
@@ -1675,6 +2135,30 @@ func (s *Server) desktopNotify(title, body string) {
 	if err := cmd.Run(); err != nil {
 		log.Printf("[aviso] notify-send indisponível: %v", err)
 	}
+}
+
+// notifyIntervention avisa o usuário (fora do app) que o agente está bloqueado
+// esperando uma ação humana: permissão de ferramenta ou resposta de pergunta.
+// Deduplica por chave para que o mesmo pedido não repita a notificação.
+func (s *Server) notifyIntervention(key, title, body string) {
+	if !s.notifications || key == "" {
+		return
+	}
+	now := time.Now()
+	s.notifyMu.Lock()
+	for k, at := range s.notifySeen {
+		if now.Sub(at) > time.Hour {
+			delete(s.notifySeen, k)
+		}
+	}
+	if _, seen := s.notifySeen[key]; seen {
+		s.notifyMu.Unlock()
+		return
+	}
+	s.notifySeen[key] = now
+	s.notifyMu.Unlock()
+
+	go s.desktopNotify(title, body)
 }
 
 // handleAttachment salva um anexo enviado em base64 (print colado, drag & drop)
@@ -1938,21 +2422,53 @@ func (s *Server) handleConversationRegenerate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Trunca tudo a partir do último prompt (último turno completo)
-	if err := s.store.DeleteMessagesFrom(id, lastUser.Seq); err != nil {
-		http.Error(w, "falha ao truncar histórico: "+err.Error(), http.StatusInternalServerError)
+	// Serializa a reescrita de histórico com turnos nativos ou compactações concorrentes.
+	var rewriteErr error
+	var rewriteStatus int
+	func() {
+		convLock := s.acquireNativeTurnLock(id)
+		convLock.Lock()
+		defer convLock.Unlock()
+
+		// Re-lê mensagens dentro do lock para garantir seq atualizado caso um turno tenha terminado durante ensureActiveSession.
+		latestMsgs, gerr := s.store.GetMessages(id)
+		if gerr != nil {
+			rewriteStatus = http.StatusInternalServerError
+			rewriteErr = fmt.Errorf("falha ao carregar histórico: %w", gerr)
+			return
+		}
+		targetSeq := lastUser.Seq
+		for i := len(latestMsgs) - 1; i >= 0; i-- {
+			if latestMsgs[i].Role == "user" {
+				targetSeq = latestMsgs[i].Seq
+				break
+			}
+		}
+
+		// Trunca tudo a partir do último prompt (último turno completo)
+		if err := s.store.DeleteMessagesFrom(id, targetSeq); err != nil {
+			rewriteStatus = http.StatusInternalServerError
+			rewriteErr = fmt.Errorf("falha ao truncar histórico: %w", err)
+			return
+		}
+		if err := s.store.RewindLastUserTurnNativeMessages(id); err != nil {
+			log.Printf("[regenerate] aviso ao rebobinar native_messages: %v", err)
+		}
+
+		// Re-persiste o prompt do usuário (novo turno)
+		userMsg := &store.Message{
+			ConversationID: id,
+			Role:           "user",
+			Content:        text,
+			Meta:           lastUser.Meta,
+			CreatedAt:      time.Now().UnixMilli(),
+		}
+		_ = s.store.AppendMessage(userMsg)
+	}()
+	if rewriteErr != nil {
+		http.Error(w, rewriteErr.Error(), rewriteStatus)
 		return
 	}
-
-	// Re-persiste o prompt do usuário (novo turno)
-	userMsg := &store.Message{
-		ConversationID: id,
-		Role:           "user",
-		Content:        text,
-		Meta:           lastUser.Meta,
-		CreatedAt:      time.Now().UnixMilli(),
-	}
-	_ = s.store.AppendMessage(userMsg)
 
 	var contentBlocks []interface{}
 	if text != "" {
@@ -2006,7 +2522,7 @@ func (s *Server) handleConversationResume(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if conv.ACPSessionID == "" {
+	if conv.ACPSessionID == "" || s.IsNativeEngine() || strings.HasPrefix(conv.ACPSessionID, "native-") {
 		msgs, _ := s.store.GetMessages(id)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -2111,8 +2627,10 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 }
 
 type promptReq struct {
-	SessionID string `json:"sessionId"`
-	Text      string `json:"text"`
+	SessionID      string   `json:"sessionId"`
+	ConversationID string   `json:"conversationId"`
+	Text           string   `json:"text"`
+	Files          []string `json:"files"`
 }
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
@@ -2128,6 +2646,21 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	var req promptReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	// Steering: se já existe um turno ativo na conversa, o prompt é enfileirado
+	// e passa a ser o próximo turno assim que o atual terminar.
+	convID := strings.TrimSpace(req.ConversationID)
+	if convID != "" && s.turnRunning(convID) {
+		s.enqueueSteer(convID, req.Text, req.Files)
+		s.BroadcastEvent(map[string]interface{}{
+			"type":           "steer_queued",
+			"conversationId": convID,
+			"text":           req.Text,
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "queued", "conversationId": convID})
 		return
 	}
 
@@ -2168,6 +2701,10 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		if err := s.client.PromptSession(ctx, sessID, req.Text, eventCh); err != nil {
 			log.Printf("[prompt error] %v", err)
 		}
+		// Encadeia prompts enfileirados (steering) após o turno atual.
+		if convID != "" {
+			s.runQueuedSteer(convID)
+		}
 	}()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2183,15 +2720,21 @@ type permissionReq struct {
 }
 
 func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
-	if !s.clientOrError(w) {
-		return
-	}
 	var req permissionReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}
 
+	if s.resolveNativePermission(req.CallID, req.Allow) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		return
+	}
+
+	if !s.clientOrError(w) {
+		return
+	}
 	if err := s.client.RespondPermission(req.CallID, req.Allow); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2206,9 +2749,6 @@ type cancelReq struct {
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	if !s.clientOrError(w) {
-		return
-	}
 	var req cancelReq
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -2221,6 +2761,15 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}
 
+	if s.cancelNativeTurn(sessID) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		return
+	}
+
+	if !s.clientOrError(w) {
+		return
+	}
 	if err := s.client.Cancel(sessID); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2323,47 +2872,153 @@ func (s *Server) BroadcastUpdateAvailable(info *updater.UpdateInfo) {
 	})
 }
 
-var allowedArtifactExtensions = map[string]bool{
-	".pdf":   true,
-	".png":   true,
-	".jpg":   true,
-	".jpeg":  true,
-	".webp":  true,
-	".gif":   true,
-	".bmp":   true,
-	".svg":   true,
-	".ico":   true,
-	".txt":   true,
-	".md":    true,
-	".json":  true,
-	".csv":   true,
-	".tsv":   true,
-	".html":  true,
-	".htm":   true,
-	".xml":   true,
-	".yaml":  true,
-	".yml":   true,
-	".toml":  true,
-	".ini":   true,
-	".log":   true,
-	".sql":   true,
-	".py":    true,
-	".go":    true,
-	".ts":    true,
-	".tsx":   true,
-	".js":    true,
-	".jsx":   true,
-	".css":   true,
-	".scss":  true,
-	".doc":   true,
-	".docx":  true,
-	".xls":   true,
-	".xlsx":  true,
-	".odt":   true,
-	".ods":   true,
-	".zip":   true,
-	".tar":   true,
-	".gz":    true,
+// blockedExecutableExtensions lista extensões que o sistema operacional
+// executaria/instalaria ao abrir o arquivo (launchers, scripts, binários,
+// instaladores). Qualquer outro tipo é aberto no app padrão do sistema.
+var blockedExecutableExtensions = map[string]bool{
+	".desktop":  true,
+	".sh":       true,
+	".bash":     true,
+	".zsh":      true,
+	".fish":     true,
+	".bin":      true,
+	".run":      true,
+	".exe":      true,
+	".msi":      true,
+	".bat":      true,
+	".cmd":      true,
+	".com":      true,
+	".ps1":      true,
+	".appimage": true,
+	".deb":      true,
+	".rpm":      true,
+	".apk":      true,
+	".command":  true,
+}
+
+// isBlockedExecutable verifica se o caminho tem extensão executável/instalável.
+func isBlockedExecutable(path string) bool {
+	return blockedExecutableExtensions[strings.ToLower(filepath.Ext(path))]
+}
+
+// hasExecutableMagic detecta conteúdo executável independente do nome/estensão:
+// ELF (Linux), PE/MZ (Windows) e scripts com shebang ("#!"). Cobre o caso de
+// symlink ou arquivo renomeado (ex.: "notas.txt" -> /bin/sh).
+func hasExecutableMagic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	head := make([]byte, 4)
+	n, err := io.ReadFull(f, head)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	head = head[:n]
+	if len(head) >= 2 && head[0] == '#' && head[1] == '!' {
+		return true
+	}
+	if len(head) >= 4 && head[0] == 0x7F && head[1] == 'E' && head[2] == 'L' && head[3] == 'F' {
+		return true
+	}
+	if len(head) >= 2 && head[0] == 'M' && head[1] == 'Z' {
+		return true
+	}
+	return false
+}
+
+// ResolveOpenablePath valida e resolve um caminho informado pelo usuário/agente
+// para abertura no app padrão. Aceita qualquer caminho local existente
+// (inclusive fora dos diretórios de trabalho) e bloqueia apenas alvos
+// executáveis, checando tanto o nome pedido quanto o alvo real do symlink.
+func (s *Server) ResolveOpenablePath(path string) (string, error) {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return "", errors.New("caminho vazio")
+	}
+	if strings.HasPrefix(clean, "file://") {
+		clean = strings.TrimPrefix(clean, "file://")
+		if unescaped, err := url.PathUnescape(clean); err == nil {
+			clean = unescaped
+		}
+	}
+	cleanPath := filepath.Clean(clean)
+	if !filepath.IsAbs(cleanPath) {
+		abs, err := filepath.Abs(cleanPath)
+		if err != nil {
+			return "", errors.New("caminho inválido")
+		}
+		cleanPath = abs
+	}
+	if isBlockedExecutable(cleanPath) {
+		return "", ErrBlockedExecutable
+	}
+
+	realTarget, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return "", err
+	}
+	if isBlockedExecutable(realTarget) || hasExecutableMagic(realTarget) {
+		return "", ErrBlockedExecutable
+	}
+
+	fi, err := os.Stat(realTarget)
+	if err != nil {
+		return "", err
+	}
+	if fi.IsDir() {
+		return "", ErrPathIsDir
+	}
+	return realTarget, nil
+}
+
+// resolveRevealPath resolve o diretório a ser aberto no gerenciador de arquivos:
+// usa o próprio caminho se for diretório, senão a pasta pai. Aceita qualquer
+// caminho local, sem as restrições de allowlist dos artefatos.
+func (s *Server) ResolveRevealPath(path string) (string, error) {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return "", errors.New("caminho vazio")
+	}
+	if strings.HasPrefix(clean, "file://") {
+		clean = strings.TrimPrefix(clean, "file://")
+		if unescaped, err := url.PathUnescape(clean); err == nil {
+			clean = unescaped
+		}
+	}
+	target := clean
+	if fi, err := os.Stat(target); err == nil {
+		if !fi.IsDir() {
+			target = filepath.Dir(target)
+		}
+	} else if os.IsNotExist(err) {
+		parent := filepath.Dir(target)
+		if fiParent, errParent := os.Stat(parent); errParent == nil && fiParent.IsDir() {
+			target = parent
+		}
+	}
+	cleanPath := filepath.Clean(target)
+	if !filepath.IsAbs(cleanPath) {
+		abs, err := filepath.Abs(cleanPath)
+		if err != nil {
+			return "", errors.New("caminho inválido")
+		}
+		cleanPath = abs
+	}
+	realTarget, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return "", err
+	}
+	fi, err := os.Stat(realTarget)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", ErrPathIsDir
+	}
+	return realTarget, nil
 }
 
 // collectAllowedDirs monta a lista de diretórios autorizados para validação de
@@ -2564,20 +3219,18 @@ func (s *Server) handleOpenArtifact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	cleanPath, err := s.ValidateArtifactPath(req.Path)
+	cleanPath, err := s.ResolveOpenablePath(req.Path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		switch {
+		case os.IsNotExist(err):
 			http.Error(w, "arquivo não encontrado", http.StatusNotFound)
-			return
+		case errors.Is(err, ErrBlockedExecutable):
+			http.Error(w, ErrBlockedExecutable.Error(), http.StatusBadRequest)
+		case errors.Is(err, ErrPathIsDir):
+			http.Error(w, ErrPathIsDir.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, err.Error(), http.StatusBadRequest)
 		}
-		http.Error(w, err.Error(), http.StatusForbidden)
-		return
-	}
-
-	// R2: Bloqueia abertura de formatos executáveis ou launchers (.desktop, .sh, .bin, etc.)
-	ext := strings.ToLower(filepath.Ext(cleanPath))
-	if !allowedArtifactExtensions[ext] {
-		http.Error(w, "tipo de arquivo não permitido para abertura direta", http.StatusBadRequest)
 		return
 	}
 
@@ -2601,25 +3254,16 @@ func (s *Server) handleRevealArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Aceita caminho de arquivo (usa o diretório pai) ou de diretório (usa ele próprio)
-	target := strings.TrimSpace(req.Path)
-	if fi, err := os.Stat(target); err == nil {
-		if !fi.IsDir() {
-			target = filepath.Dir(target)
-		}
-	} else if os.IsNotExist(err) {
-		parent := filepath.Dir(target)
-		if fiParent, errParent := os.Stat(parent); errParent == nil && fiParent.IsDir() {
-			target = parent
-		}
-	}
-
-	dir, err := s.ResolveAllowedPath(target, true)
+	dir, err := s.ResolveRevealPath(req.Path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		switch {
+		case os.IsNotExist(err):
 			http.Error(w, "diretório não encontrado", http.StatusNotFound)
-			return
+		case errors.Is(err, ErrPathIsDir):
+			http.Error(w, ErrPathIsDir.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, err.Error(), http.StatusBadRequest)
 		}
-		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 

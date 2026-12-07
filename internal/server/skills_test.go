@@ -1,6 +1,10 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +13,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"geminidesktop-go/internal/skillpacks"
 	"geminidesktop-go/internal/skills"
+	"geminidesktop-go/internal/skillvault"
 )
 
 type skillsAPIResponse struct {
@@ -174,5 +180,179 @@ func TestServer_GetSkills_CacheTTL(t *testing.T) {
 
 	if len(freshData.Skills) != 1 {
 		t.Errorf("expected 1 skill after cache clear, got %d", len(freshData.Skills))
+	}
+}
+
+func TestServer_SkillPacks_SyncAndToggle(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("juridico-contratos/SKILL.md")
+	_, _ = w.Write([]byte("---\nname: Análise de Contratos\ndescription: Revisa cláusulas\n---\n# Contratos\n"))
+	_ = zw.Close()
+	zipBytes := buf.Bytes()
+	sum := sha256.Sum256(zipBytes)
+	zipSha := hex.EncodeToString(sum[:])
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/skills/manifest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan":   "pro",
+				"groups": []map[string]string{{"slug": "juridico", "name": "Jurídico"}},
+				"packs": []map[string]any{
+					{
+						"slug":        "juridico-opt",
+						"name":        "Jurídico Contratos",
+						"version":     "1.0.0",
+						"sha256":      zipSha,
+						"size":        len(zipBytes),
+						"minPlan":     "free",
+						"unlocked":    true,
+						"required":    false,
+						"groups":      []string{"juridico"},
+						"downloadUrl": "/api/skills/download/juridico-opt",
+						"skills":      []map[string]string{{"slug": "juridico-contratos", "name": "Análise de Contratos", "description": "Revisa cláusulas"}},
+					},
+				},
+				"syncHash": "hash-1",
+			})
+		case "/api/skills/download/juridico-opt":
+			_, _ = w.Write(zipBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer backend.Close()
+
+	tmp := t.TempDir()
+	srv := NewServer(nil, tmp, nil)
+	srv.SetUserSkillsDir(filepath.Join(tmp, "user-skills"))
+	srv.SetSkillPacksManager(skillpacks.New(skillpacks.Config{
+		BaseURL:  backend.URL,
+		StateDir: filepath.Join(tmp, "managed"),
+		Auth: func() (skillpacks.AuthPayload, bool) {
+			return skillpacks.AuthPayload{Email: "adv@exemplo.com"}, true
+		},
+	}))
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Sync
+	res, err := http.Post(ts.URL+"/api/skills/sync", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/skills/sync: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 em sync, obteve %d", res.StatusCode)
+	}
+
+	// 2. Toggle ON no pacote opcional
+	res2, err := http.Post(ts.URL+"/api/skills/packs/juridico-opt/toggle", "application/json", bytes.NewBufferString(`{"enabled":true}`))
+	if err != nil {
+		t.Fatalf("POST toggle: %v", err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 em toggle, obteve %d", res2.StatusCode)
+	}
+
+	// 3. GET /api/skills devolve a skill gerenciada e o grupo
+	res3, err := http.Get(ts.URL + "/api/skills")
+	if err != nil {
+		t.Fatalf("GET /api/skills: %v", err)
+	}
+	defer res3.Body.Close()
+	var body SkillsResponse
+	if err := json.NewDecoder(res3.Body).Decode(&body); err != nil {
+		t.Fatalf("decode /api/skills: %v", err)
+	}
+	if len(body.Groups) != 1 || body.Groups[0].Slug != "juridico" {
+		t.Fatalf("esperava grupo juridico, obteve: %+v", body.Groups)
+	}
+	if len(body.Skills) != 1 || body.Skills[0].Scope != "managed" || body.Skills[0].PackSlug != "juridico-opt" {
+		t.Fatalf("esperava 1 skill managed do pacote juridico-opt, obteve: %+v", body.Skills)
+	}
+}
+
+func TestServer_SkillVault_SaveStatusAndDelete(t *testing.T) {
+	tmp := t.TempDir()
+	userSkills := filepath.Join(tmp, "user-skills")
+	skDir := filepath.Join(userSkills, "erp-login")
+	if err := os.MkdirAll(skDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skContent := "---\nname: ERP Login\ndescription: Faz login\nsecrets:\n  - id: 1\n    label: Senha\n    type: password\n    required: true\n---\nUse {{VAULT:1}}\n"
+	if err := os.WriteFile(filepath.Join(skDir, "SKILL.md"), []byte(skContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(nil, tmp, nil)
+	srv.SetUserSkillsDir(userSkills)
+	srv.SetSkillVault(skillvault.New(filepath.Join(tmp, "vault")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Inicialmente não configurado
+	res, err := http.Get(ts.URL + "/api/skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st1 SkillsResponse
+	_ = json.NewDecoder(res.Body).Decode(&st1)
+	res.Body.Close()
+	if len(st1.Skills) != 1 || len(st1.Skills[0].Secrets) != 1 || st1.Skills[0].Secrets[0].Configured {
+		t.Fatalf("esperava 1 segredo pendente, obteve: %+v", st1.Skills)
+	}
+
+	// 2. Salvar no Vault via POST /api/skills/vault
+	saveRes, err := http.Post(ts.URL+"/api/skills/vault", "application/json", bytes.NewBufferString(`{"skillSlug":"erp-login","id":1,"value":"minha-senha-secreta"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRes.Body.Close()
+	if saveRes.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 ao salvar no Vault, obteve %d", saveRes.StatusCode)
+	}
+
+	// 3. GET /api/skills marca configured=true e nunca devolve o valor
+	res2, err := http.Get(ts.URL + "/api/skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawBuf bytes.Buffer
+	_, _ = rawBuf.ReadFrom(res2.Body)
+	res2.Body.Close()
+	if bytes.Contains(rawBuf.Bytes(), []byte("minha-senha-secreta")) {
+		t.Fatalf("GET /api/skills vazou a senha do Vault!")
+	}
+	var st2 SkillsResponse
+	_ = json.Unmarshal(rawBuf.Bytes(), &st2)
+	if !st2.Skills[0].Secrets[0].Configured {
+		t.Fatalf("esperava configured=true após salvar")
+	}
+
+	// 4. DELETE /api/skills/vault remove a credencial
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/skills/vault", bytes.NewBufferString(`{"skillSlug":"erp-login","id":1}`))
+	delReq.Header.Set("Content-Type", "application/json")
+	delRes, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delRes.Body.Close()
+	if delRes.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 ao deletar do Vault, obteve %d", delRes.StatusCode)
+	}
+
+	res3, err := http.Get(ts.URL + "/api/skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st3 SkillsResponse
+	_ = json.NewDecoder(res3.Body).Decode(&st3)
+	res3.Body.Close()
+	if st3.Skills[0].Secrets[0].Configured {
+		t.Fatalf("esperava configured=false após DELETE")
 	}
 }

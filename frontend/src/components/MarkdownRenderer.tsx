@@ -1,9 +1,17 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import Markdown, { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { CodeBlock } from './CodeBlock'
 import { CopyIcon, ExternalLinkIcon, FileIcon, FolderIcon } from './icons'
-import { copyToClipboard, openArtifactFolder, openExternalURL } from '../api'
+import {
+  copyToClipboard,
+  fetchOpenWithApps,
+  openArtifactFolder,
+  openExternalURL,
+  openPathWith,
+  type OpenWithApp
+} from '../api'
 
 interface MarkdownRendererProps {
   content: string
@@ -95,9 +103,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ c
     y: number
     target: LinkTarget
   } | null>(null)
+  const [apps, setApps] = useState<OpenWithApp[]>([])
+  const [showApps, setShowApps] = useState(false)
 
   const menuRef = useRef<HTMLDivElement>(null)
 
+  useEffect(() => {
+    if (!linkMenu) return
+    setShowApps(false)
+    if (linkMenu.target.isLocalFile && apps.length === 0) {
+      void fetchOpenWithApps().then(setApps)
+    }
+  }, [linkMenu])
+
+  // Fecha o menu ao clicar fora ou pressionar Escape.
   useEffect(() => {
     if (!linkMenu) return
     const handleClick = (e: MouseEvent) => {
@@ -329,8 +348,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ c
         {normalizedContent}
       </Markdown>
 
-      {/* Menu de Contexto para Links e Arquivos */}
-      {linkMenu && (
+      {/* Menu de Contexto para Links e Arquivos.
+          Renderizado em portal porque `.chat-msg-item` usa `content-visibility`, que
+          cria um containing block e quebraria o posicionamento `fixed`. */}
+      {linkMenu && createPortal(
         <div
           ref={menuRef}
           style={{
@@ -383,6 +404,39 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ c
                 <span>Abrir pasta no sistema</span>
               </button>
 
+              {apps.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowApps((v) => !v)}
+                    style={menuItemStyle}
+                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)' }}
+                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+                  >
+                    <ExternalLinkIcon size={14} />
+                    <span style={{ flex: 1 }}>Abrir com…</span>
+                    <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{showApps ? '▾' : '▸'}</span>
+                  </button>
+                  {showApps &&
+                    apps.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => {
+                          const p = linkMenu.target.resolvedPath
+                          setLinkMenu(null)
+                          void openPathWith(p, a.id)
+                        }}
+                        style={{ ...menuItemStyle, paddingLeft: 26, fontSize: 12.5 }}
+                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-sidebar-hover)' }}
+                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+                      >
+                        <span>{a.label}</span>
+                      </button>
+                    ))}
+                </>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -431,7 +485,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ c
               </button>
             </>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

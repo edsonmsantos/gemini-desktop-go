@@ -1,0 +1,22 @@
+[Unit]
+Description=Gemini Desktop — sincronização de consumo do modo Tokens Stivetec
+Documentation=file:///home/stivetec-gemini/htdocs/gemini.stivetec.com/LLM_ACCOUNTS.md
+After=network-online.target omniroute.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=stivetec-gemini
+Group=stivetec-gemini
+WorkingDirectory=/home/stivetec-gemini/htdocs/gemini.stivetec.com
+ExecStart=/usr/bin/php8.3 /home/stivetec-gemini/htdocs/gemini.stivetec.com/scripts/sync-llm-usage.php --quiet
+
+# O gateway roda em loopback no mesmo host; não precisa de mais que isso.
+TimeoutStartSec=120
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+# O script grava apenas no banco, dentro do próprio site.
+ReadWritePaths=/home/stivetec-gemini/htdocs/gemini.stivetec.com/data

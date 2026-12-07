@@ -1,9 +1,27 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { CloseIcon, ClockIcon, GlobeIcon, RefreshIcon, SendIcon, SpinnerIcon } from './icons'
-import { ChangedFile, DiagnosticsInfo, MCPServer, SavedPrompt, SettingsTab, Skill, WorkspaceInstructionFile } from '../types'
+import {
+  ChevronRightIcon,
+  CloseIcon,
+  ClockIcon,
+  GlobeIcon,
+  PenIcon,
+  RefreshIcon,
+  SendIcon,
+  SettingsIcon,
+  SpinnerIcon,
+  TerminalIcon,
+  ToolIcon,
+  ZapIcon
+} from './icons'
+import './SettingsFullScreen.css'
+import { ChangedFile, CustomProvider, DiagnosticsInfo, EnginesState, MCPServer, SavedPrompt, SettingsTab, Skill, SkillGroupInfo, SkillPackState, WorkspaceInstructionFile } from '../types'
 import {
   fetchMCPServers,
   fetchSkills,
+  syncSkillPacks,
+  toggleSkillPack,
+  saveSkillVaultSecret,
+  deleteSkillVaultSecret,
   toggleMCPServer,
   fetchSavedPrompts,
   createSavedPrompt,
@@ -11,6 +29,13 @@ import {
   deleteSavedPrompt,
   getRuntimeConfig,
   updateRuntimeConfig,
+  fetchEngines,
+  fetchStivetecStatus,
+  syncStivetecCredential,
+  selectEngine,
+  type StivetecStatus,
+  saveCustomProvider,
+  deleteCustomProvider,
   getWorkspaceInstructionFile,
   saveWorkspaceInstructionFile,
   fetchDiagnostics,
@@ -36,6 +61,16 @@ function statusColor(status: string): string {
   return 'var(--status-progress)'
 }
 
+// Estilo compartilhado dos inputs do formulário de provedor.
+const providerInputStyle: React.CSSProperties = {
+  padding: '8px 10px',
+  borderRadius: 6,
+  border: '1px solid var(--border-subtle)',
+  backgroundColor: 'var(--bg-app)',
+  color: 'var(--text-primary)',
+  fontSize: 13
+}
+
 interface SettingsModalProps {
   isOpen: boolean
   onClose: () => void
@@ -46,6 +81,7 @@ interface SettingsModalProps {
   initialTab?: SettingsTab
   cwd?: string
   onSelectConversation?: (id: string) => void
+  onEngineChanged?: () => void
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -57,7 +93,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleTheme,
   initialTab = 'general',
   cwd,
-  onSelectConversation
+  onSelectConversation,
+  onEngineChanged
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
 
@@ -67,8 +104,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [isOpen, initialTab])
 
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, onClose])
+
   // Estado do Modo Desenvolvedor
   const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(false)
+  // MCPs dinâmicos no motor nativo (índice + ativação sob demanda).
+  const [dynamicMCP, setDynamicMCP] = useState<boolean>(true)
+  const [savingDynamicMCP, setSavingDynamicMCP] = useState<boolean>(false)
+  // Diagnóstico anônimo (heartbeat + erros anonimizados).
+  const [telemetryEnabled, setTelemetryEnabled] = useState<boolean>(true)
+  const [savingTelemetry, setSavingTelemetry] = useState<boolean>(false)
   const [updateChannel, setUpdateChannel] = useState<string>('stable')
   const [isSavingDevConfig, setIsSavingDevConfig] = useState<boolean>(false)
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false)
@@ -80,6 +135,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isSavingExecutionMode, setIsSavingExecutionMode] = useState<boolean>(false)
   const [exportingBulk, setExportingBulk] = useState<boolean>(false)
   const [exportBulkFeedback, setExportBulkFeedback] = useState<string | null>(null)
+
+  // Motor Híbrido (ACP vs Motor Nativo API)
+  const [enginesState, setEnginesState] = useState<EnginesState | null>(null)
+  const [selectedEngineId, setSelectedEngineId] = useState<string>('acp:agy')
+  const [engineApiKey, setEngineApiKey] = useState<string>('')
+  const [engineBaseURL, setEngineBaseURL] = useState<string>('')
+  const [engineEffort, setEngineEffort] = useState<string>('high')
+  const [engineSynthesisModel, setEngineSynthesisModel] = useState<string>('')
+  const [engineWorkModel, setEngineWorkModel] = useState<string>('')
+  const [stivetec, setStivetec] = useState<StivetecStatus | null>(null)
+  const [stivetecBusy, setStivetecBusy] = useState<boolean>(false)
+  const [engineUIMode, setEngineUIMode] = useState<'simple' | 'complete'>('simple')
+  const [isSavingEngine, setIsSavingEngine] = useState<boolean>(false)
+  const [engineFeedback, setEngineFeedback] = useState<string | null>(null)
+
+  // CRUD de provedores personalizados
+  const [customProviders, setCustomProviders] = useState<CustomProvider[]>([])
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null)
+  const [providerName, setProviderName] = useState<string>('')
+  const [providerBaseURL, setProviderBaseURL] = useState<string>('')
+  const [providerApiKey, setProviderApiKey] = useState<string>('')
+  const [providerFormOpen, setProviderFormOpen] = useState<boolean>(false)
+  const [providerError, setProviderError] = useState<string | null>(null)
+  const [isSavingProvider, setIsSavingProvider] = useState<boolean>(false)
 
   // Diagnóstico
   const [diagnosticsInfo, setDiagnosticsInfo] = useState<DiagnosticsInfo | null>(null)
@@ -110,6 +189,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const cfg = await getRuntimeConfig()
       setIsDeveloperMode(Boolean(cfg.developerMode))
+      setDynamicMCP(cfg.nativeDynamicMCP !== false)
+      setTelemetryEnabled(cfg.telemetry !== false)
       setUpdateChannel(cfg.updateChannel || 'stable')
       setExecutionMode(
         cfg.defaultExecutionMode === 'full' ? 'full'
@@ -124,8 +205,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadDevConfig()
+      fetchEngines()
+        .then((st) => {
+          setEnginesState(st)
+          setSelectedEngineId(st.activeEngineId || 'acp:agy')
+          setEngineBaseURL(st.baseURL || '')
+          setEngineEffort(st.reasoningEffort || 'high')
+          setEngineSynthesisModel(st.synthesisModel || '')
+          setEngineWorkModel(st.defaultModel || '')
+          fetchStivetecStatus().then(setStivetec).catch(() => setStivetec(null))
+          setEngineUIMode(st.uiMode === 'complete' ? 'complete' : 'simple')
+          setEngineApiKey('')
+          setEngineFeedback(null)
+          setCustomProviders(st.customProviders || [])
+        })
+        .catch(() => {})
     }
   }, [isOpen, loadDevConfig])
+
+  const resetProviderForm = () => {
+    setEditingProviderId(null)
+    setProviderName('')
+    setProviderBaseURL('')
+    setProviderApiKey('')
+    setProviderError(null)
+    setProviderFormOpen(false)
+  }
+
+  const handleEditProvider = (cp: CustomProvider) => {
+    setEditingProviderId(cp.id)
+    setProviderName(cp.name)
+    setProviderBaseURL(cp.baseURL)
+    // A chave nunca volta em claro: campo vazio preserva a salva no backend.
+    setProviderApiKey('')
+    setProviderError(null)
+    setProviderFormOpen(true)
+  }
+
+  const handleSaveProvider = async () => {
+    if (isSavingProvider) return
+    setProviderError(null)
+    if (!providerName.trim() || !providerBaseURL.trim()) {
+      setProviderError('Nome e Base URL são obrigatórios.')
+      return
+    }
+    setIsSavingProvider(true)
+    try {
+      const res = await saveCustomProvider({
+        id: editingProviderId || undefined,
+        name: providerName.trim(),
+        baseURL: providerBaseURL.trim(),
+        apiKey: providerApiKey.trim() || undefined
+      })
+      setCustomProviders(res.providers || [])
+      // Recarrega o catálogo para o novo item aparecer no seletor.
+      const st = await fetchEngines()
+      setEnginesState(st)
+      setCustomProviders(st.customProviders || res.providers || [])
+      resetProviderForm()
+    } catch (err: unknown) {
+      setProviderError(err instanceof Error ? err.message : 'Falha ao salvar provedor')
+    } finally {
+      setIsSavingProvider(false)
+    }
+  }
+
+  const handleDeleteProvider = async (cp: CustomProvider) => {
+    if (!window.confirm(`Excluir o provedor "${cp.name}"?`)) return
+    setProviderError(null)
+    try {
+      const providers = await deleteCustomProvider(cp.id)
+      setCustomProviders(providers)
+      const st = await fetchEngines()
+      setEnginesState(st)
+      setSelectedEngineId(st.activeEngineId || 'acp:agy')
+      if (editingProviderId === cp.id) resetProviderForm()
+    } catch (err: unknown) {
+      setProviderError(err instanceof Error ? err.message : 'Falha ao excluir provedor')
+    }
+  }
+
+  const handleSaveEngine = async () => {
+    setIsSavingEngine(true)
+    setEngineFeedback(null)
+    try {
+      const updated = await selectEngine({
+        engineId: selectedEngineId,
+        baseURL: engineBaseURL,
+        apiKey: engineApiKey || undefined,
+        reasoningEffort: engineEffort,
+        uiMode: engineUIMode,
+        synthesisModel: engineSynthesisModel.trim(),
+        defaultModel: engineWorkModel.trim()
+      })
+      setEnginesState(updated)
+      setEngineApiKey('')
+      setEngineFeedback('Motor atualizado e modelos recarregados.')
+      onEngineChanged?.()
+    } catch (err: unknown) {
+      setEngineFeedback(err instanceof Error ? err.message : 'Falha ao atualizar motor')
+    } finally {
+      setIsSavingEngine(false)
+    }
+  }
 
   // Alterna o Modo Desenvolvedor
   const handleToggleDeveloperMode = async () => {
@@ -328,6 +510,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Estado da aba Skills
   const [skills, setSkills] = useState<Skill[]>([])
+  const [skillGroups, setSkillGroups] = useState<SkillGroupInfo[]>([])
+  const [skillPacks, setSkillPacks] = useState<SkillPackState[]>([])
+  const [skillsLastSyncAt, setSkillsLastSyncAt] = useState<string | null>(null)
+  const [skillsSyncError, setSkillsSyncError] = useState<string | null>(null)
+  const [isSyncingSkills, setIsSyncingSkills] = useState<boolean>(false)
+  const [togglingPackSlug, setTogglingPackSlug] = useState<string | null>(null)
+  const [vaultDrafts, setVaultDrafts] = useState<Record<string, string>>({})
+  const [vaultBusyKey, setVaultBusyKey] = useState<string | null>(null)
   const [skillsUserDir, setSkillsUserDir] = useState<string>('')
   const [skillsWorkspaceDir, setSkillsWorkspaceDir] = useState<string | null>(null)
   const [isLoadingSkills, setIsLoadingSkills] = useState<boolean>(false)
@@ -339,6 +529,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const res = await fetchSkills(cwd || undefined, true)
       setSkills(res.skills ?? [])
+      setSkillGroups(res.groups ?? [])
+      setSkillPacks(res.packs ?? [])
+      setSkillsLastSyncAt(res.lastSyncAt ?? null)
+      setSkillsSyncError(res.syncError ?? null)
       setSkillsUserDir(res.userDir ?? '')
       setSkillsWorkspaceDir(res.workspaceDir ?? null)
     } catch (err: unknown) {
@@ -347,6 +541,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setIsLoadingSkills(false)
     }
   }, [cwd])
+
+  const handleSyncSkills = useCallback(async () => {
+    setIsSyncingSkills(true)
+    setSkillsSyncError(null)
+    try {
+      const res = await syncSkillPacks()
+      if (!res.ok && res.error) {
+        setSkillsSyncError(res.error)
+      }
+      await loadSkills()
+    } catch (err: unknown) {
+      setSkillsSyncError(err instanceof Error ? err.message : 'Falha ao sincronizar pacotes')
+    } finally {
+      setIsSyncingSkills(false)
+    }
+  }, [loadSkills])
+
+  const handleToggleSkillPack = useCallback(async (slug: string, enabled: boolean) => {
+    setTogglingPackSlug(slug)
+    setSkillsSyncError(null)
+    try {
+      await toggleSkillPack(slug, enabled)
+      await loadSkills()
+    } catch (err: unknown) {
+      setSkillsSyncError(err instanceof Error ? err.message : 'Falha ao alterar pacote')
+    } finally {
+      setTogglingPackSlug(null)
+    }
+  }, [loadSkills])
+
+  const handleSaveVaultSecret = useCallback(async (skillSlug: string, id: number) => {
+    const key = `${skillSlug}:${id}`
+    const value = vaultDrafts[key] ?? ''
+    if (!value) return
+    setVaultBusyKey(key)
+    setSkillsSyncError(null)
+    try {
+      await saveSkillVaultSecret(skillSlug, id, value)
+      setVaultDrafts((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+      await loadSkills()
+    } catch (err: unknown) {
+      setSkillsSyncError(err instanceof Error ? err.message : 'Falha ao salvar credencial')
+    } finally {
+      setVaultBusyKey(null)
+    }
+  }, [vaultDrafts, loadSkills])
+
+  const handleDeleteVaultSecret = useCallback(async (skillSlug: string, id: number) => {
+    const key = `${skillSlug}:${id}`
+    setVaultBusyKey(key)
+    setSkillsSyncError(null)
+    try {
+      await deleteSkillVaultSecret(skillSlug, id)
+      await loadSkills()
+    } catch (err: unknown) {
+      setSkillsSyncError(err instanceof Error ? err.message : 'Falha ao remover credencial')
+    } finally {
+      setVaultBusyKey(null)
+    }
+  }, [loadSkills])
 
   useEffect(() => {
     if (isOpen && activeTab === 'skills') {
@@ -485,276 +743,143 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const activeCount = mcpServers.filter((s) => s.status === 'enabled').length
   const totalCount = mcpServers.length
 
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.65)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9999,
-        backdropFilter: 'blur(3px)'
-      }}
-      onClick={onClose}
-    >
-      <div
-        style={{
-          width: activeTab === 'schedules' || activeTab === 'telegram' ? 720 : activeTab === 'mcp' || activeTab === 'prompts' || activeTab === 'browser' || activeTab === 'developer' ? 640 : 480,
-          maxWidth: '92vw',
-          maxHeight: '85vh',
-          backgroundColor: 'var(--bg-modal)',
-          borderRadius: 16,
-          border: '1px solid var(--border-card)',
-          boxShadow: '0 16px 40px rgba(0,0,0,0.5)',
-          padding: 24,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 16,
-          overflow: 'hidden'
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Cabeçalho do Modal */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2 style={{ fontSize: 18, fontWeight: 500, color: 'var(--text-primary)' }}>Configurações</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              padding: 6,
-              borderRadius: '50%',
-              color: 'var(--text-secondary)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}
-          >
-            <CloseIcon size={18} />
-          </button>
-        </div>
+  const sectionMeta: Record<SettingsTab, { title: string; subtitle: string }> = {
+    general: {
+      title: 'Geral',
+      subtitle: 'Motor de IA, modo de execução padrão, aparência, bandeja e backup.'
+    },
+    mcp: {
+      title: 'MCP Servers',
+      subtitle: 'Gerencie servidores Model Context Protocol ativos no ACP e no motor nativo.'
+    },
+    skills: {
+      title: 'Skills',
+      subtitle: 'Instruções reutilizáveis descobertas no perfil global e no workspace ativo.'
+    },
+    prompts: {
+      title: 'Prompts Salvos',
+      subtitle: 'Crie e organize prompts rápidos acessíveis via @ na barra de mensagem.'
+    },
+    schedules: {
+      title: 'Automações',
+      subtitle: 'Tarefas agendadas e execuções recorrentes automáticas em segundo plano.'
+    },
+    telegram: {
+      title: 'Bot Telegram',
+      subtitle: 'Controle remoto do agente e envio de mídias diretamente pelo Telegram.'
+    },
+    browser: {
+      title: 'Navegador (Browser Bridge)',
+      subtitle: 'Configure a extensão e a política de automação do navegador real.'
+    },
+    developer: {
+      title: 'Desenvolvedor',
+      subtitle: 'Diagnóstico do sistema, canal de atualizações, diffs locais e GEMINI.md/AGENTS.md.'
+    }
+  }
 
-        {/* Abas */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 6 }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('general')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'general' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'general' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            Geral
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('mcp')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'mcp' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'mcp' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            <span>MCP Servers</span>
-            {mcpServers.length > 0 && (
-              <span
-                style={{
-                  fontSize: 11,
-                  padding: '1px 6px',
-                  borderRadius: 10,
-                  backgroundColor: 'var(--bg-pill)',
-                  color: 'var(--text-secondary)'
-                }}
+  const navItems: Array<{
+    id: SettingsTab
+    label: string
+    icon: React.ReactNode
+    badge?: string | number
+    isDev?: boolean
+  }> = [
+    { id: 'general', label: 'Geral', icon: <SettingsIcon size={16} /> },
+    { id: 'mcp', label: 'MCP Servers', icon: <ToolIcon size={16} />, badge: mcpServers.length > 0 ? activeCount : undefined },
+    { id: 'skills', label: 'Skills', icon: <ZapIcon size={16} />, badge: skills.length > 0 ? skills.length : undefined },
+    { id: 'prompts', label: 'Prompts', icon: <PenIcon size={16} />, badge: savedPrompts.length > 0 ? savedPrompts.length : undefined },
+    { id: 'schedules', label: 'Automações', icon: <ClockIcon size={16} /> },
+    { id: 'telegram', label: 'Bot Telegram', icon: <SendIcon size={16} /> },
+    { id: 'browser', label: 'Navegador', icon: <GlobeIcon size={16} /> },
+    ...(isDeveloperMode
+      ? [{ id: 'developer' as SettingsTab, label: 'Desenvolvedor', icon: <TerminalIcon size={16} />, badge: 'DEV', isDev: true }]
+      : [])
+  ]
+
+  const currentMeta = sectionMeta[activeTab] || sectionMeta.general
+
+  return (
+    <div className="settings-fullscreen-root" role="dialog" aria-modal="true" aria-label="Configurações">
+      {/* Rail lateral esquerda (estilo DeepSeek Harness) */}
+      <aside className="settings-fullscreen-rail">
+        <button type="button" onClick={onClose} className="settings-fullscreen-back">
+          <span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}>
+            <ChevronRightIcon size={15} />
+          </span>
+          <span>Voltar ao chat</span>
+        </button>
+
+        <div className="settings-fullscreen-rail-title">Configurações</div>
+
+        <nav className="settings-fullscreen-nav" aria-label="Seções de configurações">
+          {navItems.map((item) => {
+            const active = activeTab === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`settings-fullscreen-nav-item${active ? ' active' : ''}`}
+                aria-current={active ? 'page' : undefined}
               >
-                {activeCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('skills')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'skills' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'skills' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            <span>Skills</span>
-            {skills.length > 0 && (
-              <span
-                style={{
-                  fontSize: 11,
-                  padding: '1px 6px',
-                  borderRadius: 10,
-                  backgroundColor: 'var(--bg-pill)',
-                  color: 'var(--text-secondary)'
-                }}
-              >
-                {skills.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('prompts')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'prompts' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'prompts' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            <span>Prompts</span>
-            {savedPrompts.length > 0 && (
-              <span
-                style={{
-                  fontSize: 11,
-                  padding: '1px 6px',
-                  borderRadius: 10,
-                  backgroundColor: 'var(--bg-pill)',
-                  color: 'var(--text-secondary)'
-                }}
-              >
-                {savedPrompts.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('schedules')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'schedules' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'schedules' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            <ClockIcon size={14} />
-            <span>Automações</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('telegram')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'telegram' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'telegram' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            <SendIcon size={14} />
-            <span>Bot Telegram</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('browser')}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 14,
-              fontSize: 13,
-              fontWeight: 500,
-              backgroundColor: activeTab === 'browser' ? 'var(--bg-pill-hover)' : 'transparent',
-              color: activeTab === 'browser' ? 'var(--text-primary)' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'background 0.15s, color 0.15s'
-            }}
-          >
-            <GlobeIcon size={14} />
-            <span>Navegador</span>
-          </button>
-          {isDeveloperMode && (
+                <span style={{ display: 'inline-flex', color: item.isDev && active ? 'var(--accent-blue)' : 'inherit' }}>
+                  {item.icon}
+                </span>
+                <span className="settings-fullscreen-nav-label">{item.label}</span>
+                {item.badge !== undefined && (
+                  <span
+                    className="settings-fullscreen-nav-badge"
+                    style={
+                      item.isDev
+                        ? { backgroundColor: 'rgba(59, 130, 246, 0.2)', color: 'var(--accent-blue)', fontWeight: 700 }
+                        : undefined
+                    }
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="settings-fullscreen-rail-footer">
+          <span style={{ fontFamily: 'var(--font-mono)' }}>127.0.0.1:{port || 8399}</span>
+          <span>Pressione Esc para fechar</span>
+        </div>
+      </aside>
+
+      {/* Conteúdo principal em tela cheia */}
+      <section className="settings-fullscreen-main">
+        <header className="settings-fullscreen-header">
+          <div className="settings-fullscreen-header-inner">
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ fontSize: 20, fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.25 }}>
+                {currentMeta.title}
+              </h2>
+              <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                {currentMeta.subtitle}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setActiveTab('developer')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: 14,
-                fontSize: 13,
-                fontWeight: 600,
-                backgroundColor: activeTab === 'developer' ? 'var(--bg-pill-hover)' : 'transparent',
-                color: activeTab === 'developer' ? 'var(--accent-blue)' : 'var(--text-muted)',
-                border: 'none',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                transition: 'background 0.15s, color 0.15s'
-              }}
+              onClick={onClose}
+              className="settings-fullscreen-close"
+              title="Fechar configurações (Esc)"
             >
-              <span>Desenvolvedor</span>
-              <span
-                style={{
-                  fontSize: 10,
-                  padding: '1px 5px',
-                  borderRadius: 4,
-                  backgroundColor: 'rgba(59, 130, 246, 0.2)',
-                  color: 'var(--accent-blue)',
-                  fontWeight: 700
-                }}
-              >
-                DEV
-              </span>
+              <CloseIcon size={15} />
+              <span>Fechar</span>
             </button>
-          )}
-        </div>
+          </div>
+        </header>
+
+        <div className="settings-fullscreen-body">
+          <div className="settings-fullscreen-container">
 
         {/* Conteúdo da Aba Geral */}
         {activeTab === 'general' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div>
               <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
                 Agente ACP Configurado
@@ -818,6 +943,514 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Alternar para {theme === 'dark' ? 'Claro' : 'Escuro'}
                 </button>
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Layout da Interface (Modo Simples vs Padrão DeepSeek)
+              </label>
+              <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                {([
+                  { id: 'simple' as const, title: 'Modo Simples', desc: 'Visual clássico focado apenas no chat.' },
+                  { id: 'complete' as const, title: 'Modo Completo (DeepSeek)', desc: 'Cabeçalho de workspace, inspetor de diffs/subagentes/tokens e atalhos.' }
+                ]).map((opt) => {
+                  const sel = engineUIMode === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={async () => {
+                        setEngineUIMode(opt.id)
+                        try {
+                          const updated = await selectEngine({
+                            engineId: enginesState?.activeEngineId || selectedEngineId,
+                            uiMode: opt.id
+                          })
+                          setEnginesState(updated)
+                          onEngineChanged?.()
+                        } catch {
+                          // fallback aplicado ao salvar motor
+                        }
+                      }}
+                      style={{
+                        textAlign: 'left',
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        backgroundColor: sel ? 'rgba(66, 133, 244, 0.1)' : 'var(--bg-sidebar)',
+                        border: `1.5px solid ${sel ? 'var(--accent-blue)' : 'var(--border-subtle)'}`,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3
+                      }}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{opt.title}</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>{opt.desc}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Motor de IA & Provedor (Híbrido)
+              </label>
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '12px 14px',
+                  borderRadius: 8,
+                  backgroundColor: 'var(--bg-sidebar)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10
+                }}
+              >
+                <select
+                  value={selectedEngineId}
+                  onChange={(e) => setSelectedEngineId(e.target.value)}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border-subtle)',
+                    backgroundColor: 'var(--bg-app)',
+                    color: 'var(--text-primary)',
+                    fontSize: 13
+                  }}
+                >
+                  <optgroup label="Agentes ACP">
+                    {(enginesState?.engines || []).filter((e) => e.type === 'acp').map((eng) => (
+                      <option key={eng.id} value={eng.id} disabled={!eng.installed}>
+                        {eng.label}{eng.installed ? '' : ' (não encontrado)'}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Motor Nativo (API)">
+                    {(enginesState?.engines || []).filter((e) => e.type === 'native').map((eng) => (
+                      <option key={eng.id} value={eng.id}>{eng.label}</option>
+                    ))}
+                  </optgroup>
+                </select>
+
+                {selectedEngineId.startsWith('native:custom:') && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      backgroundColor: 'var(--bg-pill)',
+                      border: '1px solid var(--border-subtle)'
+                    }}
+                  >
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {(() => {
+                        const id = selectedEngineId.replace('native:custom:', '')
+                        const cp = customProviders.find((p) => p.id === id)
+                        if (!cp) return 'Provedor não encontrado'
+                        return `${cp.baseURL} · ${cp.hasApiKey ? `chave ${cp.apiKeyPreview}` : 'sem chave'}`
+                      })()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selectedEngineId.replace('native:custom:', '')
+                        const cp = customProviders.find((p) => p.id === id)
+                        if (cp) handleEditProvider(cp)
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 6,
+                        backgroundColor: 'transparent',
+                        border: '1px solid var(--border-card)',
+                        color: 'var(--text-primary)',
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      Editar
+                    </button>
+                  </div>
+                )}
+
+                {selectedEngineId.startsWith('native:') && !selectedEngineId.startsWith('native:custom:') && (
+                  <input
+                    type="password"
+                    value={engineApiKey}
+                    onChange={(e) => setEngineApiKey(e.target.value)}
+                    placeholder={
+                      enginesState?.hasApiKey
+                        ? `API Key salva (${enginesState.apiKeyPreview}) — digite para substituir`
+                        : 'API Key (ex.: sk-... para DeepSeek)'
+                    }
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      border: '1px solid var(--border-subtle)',
+                      backgroundColor: 'var(--bg-app)',
+                      color: 'var(--text-primary)',
+                      fontSize: 13
+                    }}
+                  />
+                )}
+
+                {selectedEngineId === 'native:stivetec' && (
+                  <div
+                    style={{
+                      display: 'flex', flexDirection: 'column', gap: 8,
+                      padding: '10px 12px', borderRadius: 8,
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1px solid var(--border-subtle)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>
+                        Tokens Stivetec
+                      </span>
+                      <span style={{
+                        fontSize: 11, fontWeight: 600,
+                        color: stivetec?.usage?.limitReached ? "var(--status-failed)" : "var(--status-completed)"
+                      }}>
+                        {stivetec?.available ? `plano ${stivetec.plan}` : 'indisponível'}
+                      </span>
+                    </div>
+
+                    {stivetec?.usage && (
+                      <>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          {stivetec.usage.tokens.toLocaleString('pt-BR')} tokens neste mês
+                          {stivetec.usage.requests > 0 ? ` · ${stivetec.usage.requests} requisições` : ''}
+                        </div>
+                        <div style={{ height: 6, borderRadius: 3, backgroundColor: 'var(--bg-pill)', overflow: 'hidden' }}>
+                          <div style={{
+                            // Mínimo visível de 1%: com custo baixo o arredondamento
+                            // deixaria a barra vazia mesmo havendo consumo real.
+                            width: `${Math.max((stivetec.usage.costPercentTenths ?? 0) > 0 ? 1 : 0, Math.min(100, stivetec.usage.costPercent))}%`,
+                            height: '100%',
+                            backgroundColor: stivetec.usage.costPercent >= 100
+                              ? 'var(--status-failed)'
+                              : stivetec.usage.costPercent >= 80
+                                ? 'var(--status-progress)'
+                                : 'var(--accent-blue)'
+                          }} />
+                        </div>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {(stivetec.usage.costPercentTenths ?? 0) >= 800
+                            ? 'Aproximando do limite do plano.'
+                            : (() => {
+                                // Percentual usado em décimos: evita "100% disponível"
+                                // quando já houve consumo pequeno.
+                                const used = ((stivetec.usage.costPercentTenths ?? 0) / 10).toFixed(1).replace('.', ',')
+                                const free = 100 - (stivetec.usage.costPercentTenths ?? 0) / 10
+                                return used === '0,0'
+                                  ? '100% do plano disponível.'
+                                  : `${used}% do plano usado · ${free.toFixed(1).replace('.', ',')}% disponível.`
+                              })()}
+                        </span>
+                      </>
+                    )}
+
+                    {stivetec?.error && (
+                      <span style={{ fontSize: 11.5, color: 'var(--status-failed)', lineHeight: 1.4 }}>
+                        {stivetec.error}
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={stivetecBusy}
+                      onClick={async () => {
+                        setStivetecBusy(true)
+                        try {
+                          await syncStivetecCredential()
+                          setStivetec(await fetchStivetecStatus())
+                        } catch {
+                          setStivetec(await fetchStivetecStatus().catch(() => null))
+                        } finally {
+                          setStivetecBusy(false)
+                        }
+                      }}
+                      style={{
+                        alignSelf: 'flex-start',
+                        padding: '5px 11px', borderRadius: 6,
+                        backgroundColor: 'transparent',
+                        border: '1px solid var(--border-card)',
+                        color: 'var(--text-primary)',
+                        fontSize: 11.5,
+                        cursor: stivetecBusy ? 'default' : 'pointer'
+                      }}
+                    >
+                      {stivetecBusy ? 'Sincronizando…' : 'Sincronizar credencial'}
+                    </button>
+                  </div>
+                )}
+
+                {selectedEngineId.startsWith('native:') && (
+                  <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Modelo de trabalho</span>
+                      <input
+                        type="text"
+                        value={engineWorkModel}
+                        onChange={(e) => setEngineWorkModel(e.target.value)}
+                        placeholder="ex.: openrouter/deepseek/deepseek-v4-flash-0731"
+                        style={providerInputStyle}
+                      />
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                        Executa as ferramentas. Precisa de tool calling nativo no provedor.
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Modelo de síntese (opcional)</span>
+                      <input
+                        type="text"
+                        value={engineSynthesisModel}
+                        onChange={(e) => setEngineSynthesisModel(e.target.value)}
+                        placeholder="vazio = desligado"
+                        style={providerInputStyle}
+                      />
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                        Escreve a resposta final, sem ferramentas, a partir do que foi observado.
+                        Use um modelo barato. Vazio mantém o comportamento normal.
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Esforço de raciocínio (Thinking)</span>
+                      <select
+                        value={engineEffort}
+                        onChange={(e) => setEngineEffort(e.target.value)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          border: '1px solid var(--border-subtle)',
+                          backgroundColor: 'var(--bg-app)',
+                          color: 'var(--text-primary)',
+                          fontSize: 12
+                        }}
+                      >
+                        <option value="off">Desligado</option>
+                        <option value="low">Baixo</option>
+                        <option value="medium">Médio</option>
+                        <option value="high">Alto</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    {engineFeedback || 'Alterna entre agentes ACP e o motor nativo de API.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSaveEngine}
+                    disabled={isSavingEngine}
+                    style={{
+                      padding: '7px 14px',
+                      borderRadius: 8,
+                      backgroundColor: 'var(--accent-blue)',
+                      border: 'none',
+                      color: '#fff',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: isSavingEngine ? 'default' : 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {isSavingEngine ? 'Aplicando…' : 'Aplicar Motor'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Provedores Personalizados (OpenAI compatível)
+              </label>
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: '12px 14px',
+                  borderRadius: 8,
+                  backgroundColor: 'var(--bg-sidebar)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10
+                }}
+              >
+                {customProviders.length === 0 && !providerFormOpen && (
+                  <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                    Nenhum provedor cadastrado. Adicione um endpoint OpenAI compatível
+                    (ex.: OpenAI, OmniRoute, OpenRouter) para reutilizá-lo.
+                  </span>
+                )}
+
+                {customProviders.map((cp) => (
+                  <div
+                    key={cp.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1px solid var(--border-subtle)'
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {cp.name}
+                        {selectedEngineId === `native:custom:${cp.id}` && (
+                          <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--accent-blue)', fontWeight: 500 }}>
+                            ativo
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: 'var(--text-muted)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        {cp.baseURL} · {cp.hasApiKey ? `chave ${cp.apiKeyPreview}` : 'sem chave'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleEditProvider(cp)}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 6,
+                        backgroundColor: 'transparent',
+                        border: '1px solid var(--border-card)',
+                        color: 'var(--text-primary)',
+                        fontSize: 11.5,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProvider(cp)}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 6,
+                        backgroundColor: 'transparent',
+                        border: '1px solid var(--border-card)',
+                        color: 'var(--status-failed)',
+                        fontSize: 11.5,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Excluir
+                    </button>
+                  </div>
+                ))}
+
+                {providerFormOpen ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      {editingProviderId ? 'Editar provedor' : 'Novo provedor'}
+                    </div>
+                    <input
+                      type="text"
+                      value={providerName}
+                      onChange={(e) => setProviderName(e.target.value)}
+                      placeholder="Nome (ex.: OmniRoute Local)"
+                      style={providerInputStyle}
+                    />
+                    <input
+                      type="text"
+                      value={providerBaseURL}
+                      onChange={(e) => setProviderBaseURL(e.target.value)}
+                      placeholder="Base URL (ex.: http://localhost:20128/v1)"
+                      style={providerInputStyle}
+                    />
+                    <input
+                      type="password"
+                      value={providerApiKey}
+                      onChange={(e) => setProviderApiKey(e.target.value)}
+                      placeholder={
+                        editingProviderId
+                          ? 'API Key — deixe vazio para manter a salva'
+                          : 'API Key (opcional para endpoints locais)'
+                      }
+                      style={providerInputStyle}
+                    />
+                    {providerError && (
+                      <span style={{ fontSize: 12, color: 'var(--status-failed)' }}>{providerError}</span>
+                    )}
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={resetProviderForm}
+                        disabled={isSavingProvider}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: 7,
+                          backgroundColor: 'transparent',
+                          border: '1px solid var(--border-card)',
+                          color: 'var(--text-primary)',
+                          fontSize: 12,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveProvider}
+                        disabled={isSavingProvider}
+                        style={{
+                          padding: '6px 14px',
+                          borderRadius: 7,
+                          backgroundColor: 'var(--accent-blue)',
+                          border: 'none',
+                          color: '#fff',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: isSavingProvider ? 'default' : 'pointer'
+                        }}
+                      >
+                        {isSavingProvider ? 'Salvando…' : 'Salvar provedor'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetProviderForm()
+                      setProviderFormOpen(true)
+                    }}
+                    style={{
+                      alignSelf: 'flex-start',
+                      padding: '6px 12px',
+                      borderRadius: 7,
+                      backgroundColor: 'transparent',
+                      border: '1px dashed var(--border-card)',
+                      color: 'var(--text-secondary)',
+                      fontSize: 12,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    + Adicionar provedor
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1083,6 +1716,141 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
+            {/* MCPs dinâmicos: reduz drasticamente os tokens por passo no motor nativo */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--border-card)',
+                backgroundColor: 'var(--bg-card)'
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                  MCPs sob demanda (economia de contexto)
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                  No motor nativo, os MCPs ficam ativos mas fora do prompt até o agente pedir
+                  (via `mcp_tools`). Evita reenviar dezenas de schemas em cada passo.
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={dynamicMCP}
+                disabled={savingDynamicMCP}
+                onClick={async () => {
+                  const next = !dynamicMCP
+                  setSavingDynamicMCP(true)
+                  try {
+                    await updateRuntimeConfig({ nativeDynamicMCP: next })
+                    setDynamicMCP(next)
+                  } catch (err) {
+                    setToastError(err instanceof Error ? err.message : 'Falha ao salvar')
+                  } finally {
+                    setSavingDynamicMCP(false)
+                  }
+                }}
+                title={dynamicMCP ? 'Desativar MCPs sob demanda' : 'Ativar MCPs sob demanda'}
+                style={{
+                  width: 42,
+                  height: 24,
+                  borderRadius: 12,
+                  border: 'none',
+                  backgroundColor: dynamicMCP ? 'var(--accent-blue)' : 'var(--bg-pill)',
+                  cursor: savingDynamicMCP ? 'wait' : 'pointer',
+                  position: 'relative',
+                  flexShrink: 0,
+                  transition: 'background 0.2s'
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 3,
+                    left: dynamicMCP ? 21 : 3,
+                    width: 18,
+                    height: 18,
+                    borderRadius: '50%',
+                    backgroundColor: dynamicMCP ? '#fff' : 'var(--text-muted)',
+                    transition: 'left 0.2s'
+                  }}
+                />
+              </button>
+            </div>
+
+            {/* Telemetria: heartbeat + erros anonimizados */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--border-card)',
+                backgroundColor: 'var(--bg-card)'
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                  Diagnóstico anônimo
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                  Envia ao servidor apenas versão, sistema e mensagens de erro já anonimizadas
+                  (sem caminhos, e-mails, tokens ou conteúdo de conversa). Ajuda a identificar
+                  problemas e versões desatualizadas.
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={telemetryEnabled}
+                disabled={savingTelemetry}
+                onClick={async () => {
+                  const next = !telemetryEnabled
+                  setSavingTelemetry(true)
+                  try {
+                    await updateRuntimeConfig({ telemetry: next })
+                    setTelemetryEnabled(next)
+                  } catch (err) {
+                    setToastError(err instanceof Error ? err.message : 'Falha ao salvar')
+                  } finally {
+                    setSavingTelemetry(false)
+                  }
+                }}
+                title={telemetryEnabled ? 'Desativar diagnóstico anônimo' : 'Ativar diagnóstico anônimo'}
+                style={{
+                  width: 42,
+                  height: 24,
+                  borderRadius: 12,
+                  border: 'none',
+                  backgroundColor: telemetryEnabled ? 'var(--accent-blue)' : 'var(--bg-pill)',
+                  cursor: savingTelemetry ? 'wait' : 'pointer',
+                  position: 'relative',
+                  flexShrink: 0,
+                  transition: 'background 0.2s'
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 3,
+                    left: telemetryEnabled ? 21 : 3,
+                    width: 18,
+                    height: 18,
+                    borderRadius: '50%',
+                    backgroundColor: telemetryEnabled ? '#fff' : 'var(--text-muted)',
+                    transition: 'left 0.2s'
+                  }}
+                />
+              </button>
+            </div>
+
             {/* Toast inline de erro */}
             {toastError && (
               <div
@@ -1180,10 +1948,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 6,
-                  overflowY: 'auto',
-                  maxHeight: 320,
-                  paddingRight: 4
+                  gap: 8
                 }}
               >
                 {mcpServers.map((server) => {
@@ -1309,33 +2074,196 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Conteúdo da Aba Skills */}
         {activeTab === 'skills' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
-            {/* Header da seção Skills: contador e botão refresh */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            {/* Header da seção Skills: contador e botões */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-secondary)' }}>
                 {skills.length} skill{skills.length === 1 ? '' : 's'} disponíve{skills.length === 1 ? 'l' : 'is'}
               </span>
-              <button
-                type="button"
-                onClick={loadSkills}
-                disabled={isLoadingSkills}
-                title="Atualizar lista de skills"
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={handleSyncSkills}
+                  disabled={isSyncingSkills || isLoadingSkills}
+                  title="Sincronizar pacotes de skills da sua conta"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '5px 10px',
+                    borderRadius: 12,
+                    backgroundColor: 'var(--bg-pill)',
+                    border: '1px solid var(--border-card)',
+                    fontSize: 12,
+                    color: 'var(--accent-blue)',
+                    cursor: isSyncingSkills ? 'wait' : 'pointer'
+                  }}
+                >
+                  <RefreshIcon size={14} className={isSyncingSkills ? 'animate-spin' : ''} />
+                  <span>{isSyncingSkills ? 'Sincronizando...' : 'Sincronizar pacotes'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={loadSkills}
+                  disabled={isLoadingSkills}
+                  title="Atualizar lista de skills"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '5px 10px',
+                    borderRadius: 12,
+                    backgroundColor: 'var(--bg-pill)',
+                    border: '1px solid var(--border-card)',
+                    fontSize: 12,
+                    color: 'var(--text-secondary)',
+                    cursor: isLoadingSkills ? 'wait' : 'pointer'
+                  }}
+                >
+                  <RefreshIcon size={14} className={isLoadingSkills ? 'animate-spin' : ''} />
+                  <span>Atualizar</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Grupos & Pacotes da conta */}
+            {(skillGroups.length > 0 || skillPacks.length > 0 || skillsSyncError) && (
+              <div
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '5px 10px',
-                  borderRadius: 12,
-                  backgroundColor: 'var(--bg-pill)',
-                  border: '1px solid var(--border-card)',
-                  fontSize: 12,
-                  color: 'var(--text-secondary)',
-                  cursor: isLoadingSkills ? 'wait' : 'pointer'
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  backgroundColor: 'var(--bg-sidebar)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8
                 }}
               >
-                <RefreshIcon size={14} className={isLoadingSkills ? 'animate-spin' : ''} />
-                <span>Atualizar</span>
-              </button>
-            </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      Pacotes da sua área
+                    </span>
+                    {skillGroups.map((g) => (
+                      <span
+                        key={g.slug}
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          backgroundColor: 'var(--bg-pill)',
+                          color: 'var(--accent-blue)',
+                          fontWeight: 600
+                        }}
+                      >
+                        {g.name}
+                      </span>
+                    ))}
+                  </div>
+                  {skillsLastSyncAt && (
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      Sync: {new Date(skillsLastSyncAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
+                    </span>
+                  )}
+                </div>
+
+                {skillsSyncError && (
+                  <div style={{ fontSize: 12, color: 'var(--status-failed)' }}>
+                    {skillsSyncError}
+                  </div>
+                )}
+
+                {skillPacks.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {skillPacks.map((pack) => {
+                      const busy = togglingPackSlug === pack.slug
+                      return (
+                        <div
+                          key={pack.slug}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: '1px solid var(--border-subtle)',
+                            backgroundColor: 'var(--bg-card)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                                {pack.name}
+                              </span>
+                              <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                                v{pack.version}
+                              </span>
+                              {!pack.unlocked ? (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    padding: '1px 6px',
+                                    borderRadius: 4,
+                                    backgroundColor: 'rgba(249, 171, 0, 0.14)',
+                                    color: '#b06000',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Plano {pack.minPlan}
+                                </span>
+                              ) : pack.installed ? (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    padding: '1px 6px',
+                                    borderRadius: 4,
+                                    backgroundColor: 'rgba(15, 157, 88, 0.12)',
+                                    color: 'var(--status-completed)',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Instalado
+                                </span>
+                              ) : null}
+                            </div>
+                            {pack.description && (
+                              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                                {pack.description}
+                              </div>
+                            )}
+                            {pack.skills && pack.skills.length > 0 && (
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                                Skills: {pack.skills.map((s) => `/${s.slug}`).join(', ')}
+                              </div>
+                            )}
+                          </div>
+                          {pack.unlocked && !pack.required && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleToggleSkillPack(pack.slug, !pack.installed)}
+                              style={{
+                                padding: '5px 10px',
+                                borderRadius: 8,
+                                border: '1px solid var(--border-card)',
+                                backgroundColor: pack.installed ? 'var(--bg-pill)' : 'var(--accent-blue)',
+                                color: pack.installed ? 'var(--text-secondary)' : '#fff',
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                                cursor: busy ? 'wait' : 'pointer',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              {busy ? '...' : pack.installed ? 'Desativar' : 'Instalar'}
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Diretórios varridos */}
             <div
@@ -1419,10 +2347,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 6,
-                  overflowY: 'auto',
-                  maxHeight: 320,
-                  paddingRight: 4
+                  gap: 8
                 }}
               >
                 {skills.map((skill) => (
@@ -1458,10 +2383,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           padding: '2px 6px',
                           borderRadius: 4,
                           backgroundColor: 'var(--bg-pill)',
-                          color: skill.scope === 'workspace' ? 'var(--accent-blue)' : 'var(--text-muted)'
+                          color: skill.scope === 'workspace' || skill.scope === 'managed' ? 'var(--accent-blue)' : 'var(--text-muted)'
                         }}
                       >
-                        {skill.scope === 'workspace' ? 'workspace' : 'global'}
+                        {skill.scope === 'workspace'
+                          ? 'workspace'
+                          : skill.scope === 'managed'
+                            ? (skill.packName || skill.packSlug || 'pacote')
+                            : 'global'}
                       </span>
                     </div>
                     {skill.description && (
@@ -1480,6 +2409,113 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {skill.description}
                       </div>
                     )}
+                    {skill.secrets && skill.secrets.length > 0 && (
+                      <div
+                        style={{
+                          marginTop: 8,
+                          paddingTop: 8,
+                          borderTop: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6
+                        }}
+                      >
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                          Credenciais no Vault (nunca enviadas ao modelo)
+                        </div>
+                        {skill.secrets.map((sec) => {
+                          const vKey = `${skill.slug}:${sec.id}`
+                          const draft = vaultDrafts[vKey] ?? ''
+                          const busy = vaultBusyKey === vKey
+                          return (
+                            <div
+                              key={sec.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                flexWrap: 'wrap'
+                              }}
+                            >
+                              <span style={{ fontSize: 11.5, color: 'var(--text-primary)', minWidth: 110 }}>
+                                {sec.label}{' '}
+                                <code style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                  {`{{VAULT:${sec.id}}}`}
+                                </code>
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  padding: '1px 6px',
+                                  borderRadius: 4,
+                                  fontWeight: 600,
+                                  backgroundColor: sec.configured ? 'rgba(15, 157, 88, 0.12)' : 'rgba(249, 171, 0, 0.14)',
+                                  color: sec.configured ? 'var(--status-completed)' : '#b06000'
+                                }}
+                              >
+                                {sec.configured ? 'Configurado' : sec.required ? 'Pendente' : 'Opcional'}
+                              </span>
+                              {sec.allowedDomains && sec.allowedDomains.length > 0 && (
+                                <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                  ({sec.allowedDomains.join(', ')})
+                                </span>
+                              )}
+                              <input
+                                type={sec.type === 'text' ? 'text' : 'password'}
+                                value={draft}
+                                placeholder={sec.configured ? '•••••• (digite para atualizar)' : 'Digite o valor...'}
+                                onChange={(e) => setVaultDrafts((prev) => ({ ...prev, [vKey]: e.target.value }))}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 140,
+                                  padding: '4px 8px',
+                                  fontSize: 12,
+                                  borderRadius: 6,
+                                  border: '1px solid var(--border-card)',
+                                  backgroundColor: 'var(--bg-card)',
+                                  color: 'var(--text-primary)'
+                                }}
+                              />
+                              <button
+                                type="button"
+                                disabled={busy || !draft}
+                                onClick={() => handleSaveVaultSecret(skill.slug, sec.id)}
+                                style={{
+                                  padding: '4px 9px',
+                                  borderRadius: 6,
+                                  border: 'none',
+                                  backgroundColor: draft ? 'var(--accent-blue)' : 'var(--bg-pill)',
+                                  color: draft ? '#fff' : 'var(--text-muted)',
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  cursor: busy || !draft ? 'default' : 'pointer'
+                                }}
+                              >
+                                {busy ? '...' : 'Salvar'}
+                              </button>
+                              {sec.configured && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleDeleteVaultSecret(skill.slug, sec.id)}
+                                  style={{
+                                    padding: '4px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid var(--border-card)',
+                                    backgroundColor: 'transparent',
+                                    color: 'var(--status-failed)',
+                                    fontSize: 11.5,
+                                    cursor: busy ? 'wait' : 'pointer'
+                                  }}
+                                >
+                                  Remover
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1495,7 +2531,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Conteúdo da Aba Prompts */}
         {activeTab === 'prompts' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '60vh' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {/* Mensagem de erro se houver */}
             {promptsError && (
               <div
@@ -1728,7 +2764,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Conteúdo da Aba Automações (Tarefas Agendadas) */}
         {activeTab === 'schedules' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <SchedulesTab
               defaultCwd={cwd || ''}
               onOpenConversation={(convId) => {
@@ -1741,21 +2777,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Conteúdo da Aba Bot Remoto (Telegram) */}
         {activeTab === 'telegram' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <TelegramBotTab defaultCwd={cwd || ''} />
           </div>
         )}
 
         {/* Conteúdo da Aba Navegador (Browser Bridge) */}
         {activeTab === 'browser' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <BrowserSetupWizard isEmbeddedInModal={true} />
           </div>
         )}
 
         {/* Conteúdo da Aba Desenvolvedor */}
         {activeTab === 'developer' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto', maxHeight: '65vh', paddingRight: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {/* Seção 1: Diagnóstico em 1 Clique */}
             <div style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1997,9 +3033,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               {changedFiles.length > 0 && (
-                <div style={{ display: 'flex', gap: 12, minHeight: 0 }}>
+                <div style={{ display: 'flex', gap: 14, minHeight: 0 }}>
                   {/* Lista de arquivos */}
-                  <div style={{ width: 220, flexShrink: 0, maxHeight: 260, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <div style={{ width: 260, flexShrink: 0, maxHeight: 460, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
                     {changedFiles.map((f) => {
                       const active = selectedFile === f.path
                       return (
@@ -2093,7 +3129,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         oldString={fileDiff.oldText}
                         newString={fileDiff.newText}
                         filePath={selectedFile || undefined}
-                        maxHeight={220}
+                        maxHeight={460}
                       />
                     ) : (
                       <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Selecione um arquivo.</div>
@@ -2185,14 +3221,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   placeholder={`Insira diretrizes e regras em Markdown para ${selectedInstructionName}...`}
                   style={{
                     width: '100%',
-                    height: 160,
-                    padding: 10,
+                    height: 280,
+                    padding: 12,
                     borderRadius: 8,
                     border: '1px solid var(--border-subtle)',
                     backgroundColor: 'var(--bg-code)',
                     color: 'var(--text-primary)',
                     fontFamily: 'var(--font-mono)',
-                    fontSize: 12,
+                    fontSize: 12.5,
                     lineHeight: 1.5,
                     resize: 'vertical'
                   }}
@@ -2201,25 +3237,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
         )}
-
-        {/* Rodapé do Modal */}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              padding: '8px 20px',
-              borderRadius: 20,
-              backgroundColor: 'var(--accent-blue)',
-              color: '#ffffff',
-              fontSize: 14,
-              fontWeight: 500
-            }}
-          >
-            Concluir
-          </button>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
   )
 }

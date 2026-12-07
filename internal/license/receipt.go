@@ -19,6 +19,9 @@ type Receipt struct {
 	DeviceID    string `json:"deviceId,omitempty"`
 	MaxDevices  int    `json:"maxDevices,omitempty"`
 	DevicesUsed int    `json:"devicesUsed,omitempty"`
+	// Legacy marca recibos sem deviceId (emissão anterior ao controle de
+	// dispositivos). Emitido apenas pela verificação local; nunca assinado.
+	Legacy bool `json:"-"`
 }
 
 // ValidUntilTime interpreta o campo validUntil (RFC 3339 em UTC).
@@ -71,7 +74,19 @@ func (v *Verifier) verifyReceipt(payloadB64, signatureB64, expectedDeviceID stri
 		return receipt, fmt.Errorf("recibo não autoriza o uso")
 	}
 
-	if receipt.DeviceID != "" && expectedDeviceID != "" && receipt.DeviceID != expectedDeviceID {
+	// Compatibilidade de transição: recibos emitidos antes do controle de
+	// dispositivos não trazem deviceId. Continuam válidos (a assinatura Ed25519
+	// já foi verificada), mas o dispositivo é marcado como legado — o próximo
+	// pedido de verificação reenvia o deviceId e o recibo passa a ser vinculado.
+	// Quando o backend emitir sempre o campo, esta janela pode ser fechada.
+	if strings.TrimSpace(receipt.DeviceID) == "" {
+		receipt.Legacy = true
+		return receipt, nil
+	}
+	if strings.TrimSpace(expectedDeviceID) == "" {
+		return receipt, fmt.Errorf("identificador do dispositivo local ausente")
+	}
+	if receipt.DeviceID != expectedDeviceID {
 		return receipt, fmt.Errorf("recibo emitido para outro dispositivo")
 	}
 

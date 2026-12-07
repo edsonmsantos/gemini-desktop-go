@@ -9,10 +9,16 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"strconv"
+
+	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/skillpacks"
+	"geminidesktop-go/internal/skills"
+	"geminidesktop-go/internal/skillvault"
 
 	"github.com/edsonmsantos/browser-bridge/approval"
 	"github.com/edsonmsantos/browser-bridge/cachestore"
@@ -48,7 +54,31 @@ func Serve(ctx context.Context, port int) error {
 	appr := approval.NewManager()
 	appr.NotifyOnStderr = false
 
-	server := mcptools.NewServer(bridge, cache, appr, "gemini-desktop")
+	vault := skillvault.New("")
+	interceptor := func(_ context.Context, _ string, rawArgs json.RawMessage, tabURL string) (json.RawMessage, func(string) string, error) {
+		userDir := ""
+		if cfg, cfgErr := config.LoadOrInit(""); cfgErr == nil && cfg != nil {
+			userDir = cfg.GetUserSkillsDir()
+		}
+		managedDirs := skillpacks.New(skillpacks.Config{}).ActiveManagedDirs()
+		sc := skills.Scanner{
+			ManagedDirs: managedDirs,
+			UserDir:     userDir,
+		}
+		list, _ := sc.Scan()
+		specs := skills.BuildVaultSpecs(list)
+		resolved, used, resErr := vault.ResolveString(string(rawArgs), specs, tabURL, true)
+		if resErr != nil {
+			return nil, nil, resErr
+		}
+		return json.RawMessage(resolved), func(s string) string {
+			return skillvault.Redact(s, used)
+		}, nil
+	}
+
+	server := mcptools.NewServerWithOptions(bridge, cache, appr, "gemini-desktop", mcptools.ServerOptions{
+		SecretInterceptor: interceptor,
+	})
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		return err

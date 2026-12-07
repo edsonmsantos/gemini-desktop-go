@@ -24,8 +24,12 @@ class LicenseException extends \RuntimeException
     public function httpStatus(): int
     {
         return match ($this->errorCode) {
-            'invalid_token', 'expired_token' => 401,
+            'invalid_token', 'expired_token', 'invalid_activation_code' => 401,
             'server_error' => 500,
+            'not_licensed', 'suspended' => 403,
+            'llm_suspended', 'llm_disabled' => 403,
+            'pack_forbidden', 'plan_required' => 403,
+            'account_not_found', 'pack_missing' => 404,
             default => 400,
         };
     }

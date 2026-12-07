@@ -262,7 +262,7 @@ func registerToolsV2(
 							"from":     map[string]any{"description": "Origem do drag (ref, seletor ou coordenadas {x, y})."},
 							"to":       map[string]any{"description": "Destino do drag (ref, seletor ou coordenadas {x, y})."},
 							"files":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Caminhos absolutos dos arquivos para upload."},
-							"until":    map[string]any{"type": "array", "description": "Lista de condições para watch ({appear, gone, settle})."},
+							"until":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Lista de condições para watch ({appear, gone, settle})."},
 							"humanize": map[string]any{"type": "boolean", "description": "Eventos trusted com cadência humana (default true)."},
 							"once":     map[string]any{"type": "boolean", "description": "Desabilita o elemento após o clique."},
 							"exact":    map[string]any{"type": "boolean", "description": "Match exato por nome acessível."},
@@ -328,7 +328,7 @@ func registerToolsV2(
 			"type": "object",
 			"properties": map[string]any{
 				"tabId":    map[string]any{"type": "integer", "description": "ID da aba alvo opcional."},
-				"until":    map[string]any{"type": "array", "description": "Lista de condições para aguardar ({appear: sel|texto}, {gone: sel|texto}, {settle: true})."},
+				"until":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Lista de condições para aguardar ({appear: sel|texto}, {gone: sel|texto}, {settle: true})."},
 				"budgetMs": map[string]any{"type": "integer", "description": "Tempo limite em ms (máx 120000, padrão 30000)."},
 				"pollMs":   map[string]any{"type": "integer", "description": "Intervalo de polling em ms (padrão 400)."},
 			},

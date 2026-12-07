@@ -1,10 +1,11 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { LicenseStatus } from '../types'
 
 interface LicenseGateProps {
   license: LicenseStatus | null
   onRefresh: () => void
   refreshing: boolean
+  onActivate?: (email: string, activationCode: string) => Promise<void> | void
   onLogin?: () => void
   loginPending?: boolean
   error?: string | null
@@ -15,14 +16,18 @@ const TITLES: Record<string, string> = {
   suspended: 'Licença suspensa',
   expired: 'Licença expirada',
   device_limit_reached: 'Limite de dispositivos atingido',
-  no_identity: 'Entre com sua conta Google',
+  no_identity: 'Ative sua licença',
+  invalid_token: 'Revalide sua conta ou use seu código',
+  expired_token: 'Sessão Google expirada',
+  invalid_activation_code: 'Código de ativação inválido',
+  account_mismatch: 'E-mail diferente da conta Google',
   offline: 'Não foi possível validar a licença',
   not_configured: 'Verificação de licença indisponível'
 }
 
 const DESCRIPTIONS: Record<string, string> = {
   not_licensed:
-    'Esta conta Google ainda não foi autorizada a usar o Gemini Desktop. Peça ao administrador para cadastrar seu e-mail no painel de licenças.',
+    'Esta conta ainda não foi autorizada a usar o Gemini Desktop. Peça ao administrador para cadastrar seu e-mail no painel de licenças.',
   suspended:
     'O acesso desta conta foi suspenso. Entre em contato com o administrador para reativar a licença.',
   expired:
@@ -30,7 +35,15 @@ const DESCRIPTIONS: Record<string, string> = {
   device_limit_reached:
     'Esta conta já atingiu o número máximo de dispositivos autorizados. Peça ao administrador para remover um dispositivo antigo ou ampliar o limite no painel.',
   no_identity:
-    'O agente ainda não está conectado a uma conta Google. Faça login para que possamos verificar sua licença.',
+    'Informe o e-mail e o código de ativação gerados pelo administrador, ou faça login com sua conta Google caso utilize o Gemini.',
+  invalid_token:
+    'Não foi possível validar sua conta Google automaticamente. Faça login novamente ou informe seu e-mail e código de ativação.',
+  expired_token:
+    'Sua sessão Google expirou. Entre novamente com sua conta Google ou informe seu e-mail e código de ativação.',
+  invalid_activation_code:
+    'O e-mail ou código de ativação não confere com nenhuma licença ativa no servidor.',
+  account_mismatch:
+    'Ao utilizar o Gemini/Agy, o e-mail da licença deve ser o mesmo da conta Google conectada no agente.',
   offline:
     'Não conseguimos contatar o servidor de licenças. Verifique sua conexão e tente novamente.',
   not_configured:
@@ -45,15 +58,50 @@ export const LicenseGate: React.FC<LicenseGateProps> = ({
   license,
   onRefresh,
   refreshing,
+  onActivate,
   onLogin,
   loginPending = false,
   error
 }) => {
+  const [emailInput, setEmailInput] = useState(license?.email || '')
+  const [codeInput, setCodeInput] = useState('')
+  const [activating, setActivating] = useState(false)
+
+  useEffect(() => {
+    if (license?.email && !emailInput) {
+      setEmailInput(license.email)
+    }
+  }, [license?.email, emailInput])
+
   const reason = license?.reason || 'not_licensed'
   const title = TITLES[reason] || TITLES.not_licensed
   const description = DESCRIPTIONS[reason] || DESCRIPTIONS.not_licensed
-  const showLogin = reason === 'no_identity' || reason === 'not_licensed'
+  const showLogin =
+    reason === 'no_identity' ||
+    reason === 'not_licensed' ||
+    reason === 'invalid_token' ||
+    reason === 'expired_token' ||
+    reason === 'account_mismatch'
+  const showActivationForm =
+    Boolean(onActivate) &&
+    (reason === 'no_identity' ||
+      reason === 'not_licensed' ||
+      reason === 'invalid_token' ||
+      reason === 'expired_token' ||
+      reason === 'invalid_activation_code' ||
+      reason === 'account_mismatch')
   const detail = error || license?.error
+
+  const handleActivateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!onActivate || !emailInput.trim() || activating) return
+    setActivating(true)
+    try {
+      await onActivate(emailInput.trim(), codeInput.trim())
+    } finally {
+      setActivating(false)
+    }
+  }
 
   return (
     <div
@@ -138,7 +186,61 @@ export const LicenseGate: React.FC<LicenseGateProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 10, marginTop: 24, flexWrap: 'wrap' }}>
+        {showActivationForm && (
+          <form onSubmit={handleActivateSubmit} style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <input
+              type="email"
+              required
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              placeholder="E-mail da licença (ex.: nome@gmail.com)"
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                backgroundColor: 'var(--bg-app)',
+                color: 'var(--text-primary)',
+                fontSize: 13
+              }}
+            />
+            <input
+              type="text"
+              value={codeInput}
+              onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+              placeholder="Código de ativação (ex.: GMD-XXXX-XXXX-XXXX)"
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                backgroundColor: 'var(--bg-app)',
+                color: 'var(--text-primary)',
+                fontSize: 13,
+                fontFamily: 'monospace'
+              }}
+            />
+            <button
+              type="submit"
+              disabled={activating || !emailInput.trim()}
+              style={{
+                padding: '10px 16px',
+                borderRadius: 10,
+                border: 'none',
+                backgroundColor: 'var(--accent)',
+                color: '#fff',
+                fontSize: 14,
+                fontWeight: 600,
+                cursor: activating ? 'default' : 'pointer',
+                opacity: activating ? 0.7 : 1
+              }}
+            >
+              {activating ? 'Validando na nuvem…' : 'Ativar licença'}
+            </button>
+          </form>
+        )}
+
+        <div style={{ display: 'flex', gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
           <button
             onClick={onRefresh}
             disabled={refreshing}

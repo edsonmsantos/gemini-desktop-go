@@ -111,6 +111,42 @@ textarea, input {
   border: none;
 }
 
+/* Selects nativos: sem isto o controle herda o tema claro do sistema (fundo
+   branco com texto claro no dark mode). Define as cores do app e habilita a
+   renderização escura do popup nativo. */
+select {
+  font-family: inherit;
+  color: var(--text-primary);
+  background-color: var(--bg-app);
+  color-scheme: dark;
+}
+
+[data-theme="light"] select {
+  color-scheme: light;
+}
+
+select option {
+  background-color: var(--bg-dropdown);
+  color: var(--text-primary);
+}
+
+select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+select:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+/* O placeholder em <input> também herdava contraste ruim no dark. */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 /* Custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -137,6 +173,17 @@ textarea, input {
   animation: pulseGlow 2s infinite ease-in-out;
 }
 
+@keyframes thinking-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes spin {
   from {
     transform: rotate(0deg);
@@ -161,8 +208,11 @@ textarea, input {
 
 /* Pula layout e pintura de mensagens fora da viewport em conversas longas */
 .chat-msg-item {
+  flex-shrink: 0;
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+  /* Isola layout/pintura: mudanças num item não forçam recálculo dos vizinhos */
+  contain: layout style paint;
 }
 
 /* Linha de ações da resposta (Copiar/PDF/Fontes): revela no hover,

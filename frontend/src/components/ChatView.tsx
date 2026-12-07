@@ -2,13 +2,14 @@ import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import { MessageBubble } from './MessageBubble'
 import { PromptBar } from './PromptBar'
 import { ThinkingBlock } from './ThinkingBlock'
-import { ToolCallCard } from './ToolCallCard'
+import { ToolCallGroup, groupToolCalls, type ToolGroupItem as ToolCallGroupItem } from './ToolCallGroup'
 import { TodoPanel } from './TodoPanel'
+import { SubagentPanel } from './SubagentPanel'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ArtifactViewerModal } from './ArtifactViewerModal'
 import { copyToClipboard, fetchArtifacts, openArtifactFolder, openExternalURL } from '../api'
 import { GeminiSparkle, RefreshIcon } from './icons'
-import { Artifact, Message, Model, ModesInfo, PermissionRequest, Plan, ToolCall } from '../types'
+import { Artifact, ContextUsage, Message, Model, ModesInfo, PermissionRequest, Plan, SubagentUpdate, ToolCall } from '../types'
 
 interface ChatViewProps {
   messages: Message[]
@@ -40,6 +41,15 @@ interface ChatViewProps {
   onLogin?: () => void
   loginPending?: boolean
   authError?: string | null
+  isNativeEngine?: boolean
+  planActive?: boolean
+  onTogglePlanMode?: () => void
+  contextUsage?: ContextUsage | null
+  onCompact?: () => Promise<void> | void
+  activeSubagents?: SubagentUpdate[]
+  uiMode?: 'simple' | 'complete'
+  reasoningEffort?: string
+  onSelectReasoningEffort?: (effort: string) => void
 }
 
 // WorkingIndicator: mostra que o agente está trabalhando enquanto nenhum
@@ -106,6 +116,48 @@ const MessageHistoryList: React.FC<MessageHistoryListProps> = React.memo(({
   const stableRegen = !isStreaming ? onRegenerate : undefined
   const stableEdit = !isStreaming ? onEditMessage : undefined
 
+  // Agrupa tool calls consecutivas da mesma família para reduzir o ruído vertical.
+  const renderUnits = useMemo(() => {
+    type Unit =
+      | { kind: 'msg'; message: Message; key: string }
+      | { kind: 'group'; group: ToolCallGroupItem; key: string }
+    const units: Unit[] = []
+    let i = 0
+    while (i < visibleMessages.length) {
+      const msg = visibleMessages[i]
+      if (msg.role === 'tool_call') {
+        // Coleta a corrida consecutiva de tool_calls e agrupa por família.
+        const run: Message[] = []
+        let j = i
+        while (j < visibleMessages.length && visibleMessages[j].role === 'tool_call') {
+          run.push(visibleMessages[j])
+          j++
+        }
+        const calls: ToolCall[] = []
+        for (const m of run) {
+          try {
+            const parsed = JSON.parse(m.meta || '')
+            if (parsed && typeof parsed === 'object') {
+              const callId = parsed.id || parsed.toolCallId || `msg-${m.id || m.seq}`
+              calls.push({ ...parsed, id: String(callId) } as ToolCall)
+            }
+          } catch {
+            // ignora metadados inválidos
+          }
+        }
+        const groups = groupToolCalls(calls)
+        for (let g = 0; g < groups.length; g++) {
+          units.push({ kind: 'group', group: groups[g], key: `grp-${run[0].id || run[0].seq}-${g}` })
+        }
+        i = j
+        continue
+      }
+      units.push({ kind: 'msg', message: msg, key: `${msg.id || `msg-${msg.role}-${msg.seq}`}` })
+      i++
+    }
+    return units
+  }, [visibleMessages])
+
   return (
     <>
       {hiddenCount > 0 && (
@@ -153,21 +205,32 @@ const MessageHistoryList: React.FC<MessageHistoryListProps> = React.memo(({
         </div>
       )}
 
-      {visibleMessages.map((msg, idx) => (
-        <div key={msg.id || `${msg.role}-${msg.seq}`} className="chat-msg-item">
-          <MessageBubble
-            message={msg}
-            onRespondPermission={onRespondPermission}
-            onRegenerate={stableRegen}
-            onEdit={stableEdit}
-            showRegenerate={idx === lastAssistantOrErrIdx}
-            showEdit={idx === lastUserIdx}
-            conversationTitle={conversationTitle}
-            redirectUrls={redirectUrls}
-            cwd={cwd}
-          />
-        </div>
-      ))}
+      {renderUnits.map((unit) => {
+        if (unit.kind === 'group') {
+          return (
+            <div key={unit.key} className="chat-msg-item">
+              <ToolCallGroup family={unit.group.family} calls={unit.group.calls} />
+            </div>
+          )
+        }
+        const msg = unit.message
+        const mi = visibleMessages.indexOf(msg)
+        return (
+          <div key={unit.key} id={`msg-${msg.id}`} className="chat-msg-item">
+            <MessageBubble
+              message={msg}
+              onRespondPermission={onRespondPermission}
+              onRegenerate={stableRegen}
+              onEdit={stableEdit}
+              showRegenerate={mi === lastAssistantOrErrIdx}
+              showEdit={mi === lastUserIdx}
+              conversationTitle={conversationTitle}
+              redirectUrls={redirectUrls}
+              cwd={cwd}
+            />
+          </div>
+        )
+      })}
     </>
   )
 })
@@ -201,10 +264,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
   locked,
   onLogin,
   loginPending,
-  authError
+  authError,
+  isNativeEngine,
+  planActive,
+  onTogglePlanMode,
+  contextUsage,
+  onCompact,
+  activeSubagents = [],
+  uiMode = 'simple',
+  reasoningEffort,
+  onSelectReasoningEffort
 }) => {
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_MESSAGES)
   const isNearBottomRef = useRef<boolean>(true)
+
+  // Espaço reservado abaixo das mensagens = altura real do composer fixo.
+  // O GoalBar e o painel de contexto mudam essa altura; um padding fixo fazia a
+  // caixa de entrada cobrir a última linha de botões da resposta.
+  const [composerHeight, setComposerHeight] = useState<number>(140)
+  const composerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    const measure = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height)
+      if (h > 0 && Math.abs(h - composerHeight) > 1) setComposerHeight(h)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [composerHeight])
 
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_MESSAGES)
@@ -441,6 +536,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [])
 
+  const userTurnIds = useMemo(
+    () => visibleMessages.filter((m) => m.role === 'user').map((m) => ({ id: String(m.id), preview: m.content.slice(0, 48) })),
+    [visibleMessages]
+  )
+
+  const scrollToTurn = (msgId: string) => {
+    const el = document.getElementById(`msg-${msgId}`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+
+  const hasVisiblePlan = Boolean(
+    activePlan?.entries?.some((e) => e.status !== 'completed' && e.status !== 'done')
+  )
+  const showTurnNavigator = uiMode === 'complete' && userTurnIds.length >= 2
+  const showTopStrip = hasVisiblePlan || showTurnNavigator
+
   return (
     <div
       style={{
@@ -452,7 +565,77 @@ export const ChatView: React.FC<ChatViewProps> = ({
         overflow: 'hidden'
       }}
     >
-      {/* Pill de Artefatos (canto superior direito fixo) */}
+      {/* Faixa superior dedicada para TodoPanel e Turn Navigator (sem sobrepor mensagens nem colidir entre si) */}
+      {showTopStrip && (
+        <div
+          style={{
+            flexShrink: 0,
+            width: '100%',
+            padding: uiMode !== 'complete' ? '10px 140px 6px 32px' : '10px 32px 6px 32px',
+            borderBottom: '1px solid var(--border-subtle)',
+            backgroundColor: 'var(--bg-app)',
+            zIndex: 18
+          }}
+        >
+          <div
+            style={{
+              maxWidth: 880,
+              width: '100%',
+              margin: '0 auto',
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: hasVisiblePlan ? 'space-between' : 'flex-end',
+              gap: 12,
+              flexWrap: 'wrap'
+            }}
+          >
+            {hasVisiblePlan && <TodoPanel plan={activePlan} isStreaming={isStreaming} />}
+
+            {showTurnNavigator && (
+              <div
+                style={{
+                  flexShrink: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '5px 10px',
+                  borderRadius: 12,
+                  backgroundColor: 'var(--bg-pill)',
+                  border: '1px solid var(--border-card)',
+                  fontSize: 11,
+                  color: 'var(--text-muted)'
+                }}
+                title="Ir para turno do usuário"
+              >
+                <span>Turnos:</span>
+                {userTurnIds.slice(-6).map((t, i) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => scrollToTurn(t.id)}
+                    title={t.preview}
+                    style={{
+                      padding: '1px 6px',
+                      borderRadius: 8,
+                      border: 'none',
+                      backgroundColor: 'var(--bg-card)',
+                      color: 'var(--text-secondary)',
+                      fontSize: 10.5,
+                      fontFamily: 'var(--font-mono)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    #{userTurnIds.length > 6 ? userTurnIds.length - 6 + i + 1 : i + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Pill de Artefatos (exibido no modo simples; no modo completo vive no Inspetor) */}
+      {uiMode !== 'complete' && (
       <div
         style={{
           position: 'absolute',
@@ -586,6 +769,7 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
           </div>
         )}
       </div>
+      )}
 
       {/* Área de rolagem das mensagens */}
       <div
@@ -593,79 +777,79 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
         onScroll={handleScroll}
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: 'auto',
-          padding: '24px 32px 140px 32px',
-          display: 'flex',
-          flexDirection: 'column',
-          maxWidth: 880,
-          width: '100%',
-          margin: '0 auto'
+          padding: `${showTopStrip ? 16 : 24}px 32px ${composerHeight + 28}px 32px`,
+          width: '100%'
         }}
       >
-        {/* TodoPanel minimalista fixo no topo da área de mensagens */}
-        {activePlan && <TodoPanel plan={activePlan} isStreaming={isStreaming} />}
+        {/* Wrapper em fluxo block para evitar que WebKit/WebKit2GTK comprima cards com overflow:hidden em flex-column */}
+        <div style={{ maxWidth: 880, width: '100%', margin: '0 auto' }}>
+          <MessageHistoryList
+            visibleMessages={visibleMessages}
+            hiddenCount={hiddenCount}
+            onLoadMore={handleLoadMore}
+            onShowAll={handleShowAll}
+            onRespondPermission={onRespondPermission}
+            onRegenerate={onRegenerate}
+            onEditMessage={onEditMessage}
+            isStreaming={isStreaming}
+            conversationTitle={conversationTitle}
+            redirectUrls={redirectUrls}
+            cwd={cwd}
+          />
 
-        <MessageHistoryList
-          visibleMessages={visibleMessages}
-          hiddenCount={hiddenCount}
-          onLoadMore={handleLoadMore}
-          onShowAll={handleShowAll}
-          onRespondPermission={onRespondPermission}
-          onRegenerate={onRegenerate}
-          onEditMessage={onEditMessage}
-          isStreaming={isStreaming}
-          conversationTitle={conversationTitle}
-          redirectUrls={redirectUrls}
-          cwd={cwd}
-        />
+          {/* Indicador de trabalho: enquanto o agente não produziu nada visível */}
+          {isStreaming && !streamingText && !streamingThought && activeToolCalls.length === 0 && !activePlan && (
+            <WorkingIndicator />
+          )}
 
-        {/* Indicador de trabalho: enquanto o agente não produziu nada visível */}
-        {isStreaming && !streamingText && !streamingThought && activeToolCalls.length === 0 && !activePlan && (
-          <WorkingIndicator />
-        )}
+          {/* Blocos em tempo real durante streaming */}
+          {streamingThought && (
+            <ThinkingBlock thinking={streamingThought} isStreaming={isStreaming} />
+          )}
 
-        {/* Blocos em tempo real durante streaming */}
-        {streamingThought && (
-          <ThinkingBlock thinking={streamingThought} isStreaming={isStreaming} />
-        )}
+          {groupToolCalls(activeToolCalls).map((g, gi) => (
+            <ToolCallGroup key={g.calls[0]?.id || `active-grp-${gi}`} family={g.family} calls={g.calls} />
+          ))}
 
-        {activeToolCalls.map((tc) => (
-          <ToolCallCard key={tc.id} toolCall={tc} />
-        ))}
+          {activeSubagents.length > 0 && <SubagentPanel subagents={activeSubagents} />}
 
-        {streamingText && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 16,
-              margin: '20px 0',
-              width: '100%'
-            }}
-          >
+          {streamingText && (
             <div
               style={{
-                width: 32,
-                height: 32,
-                borderRadius: '50%',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                marginTop: 2
+                alignItems: 'flex-start',
+                gap: 16,
+                margin: '20px 0',
+                width: '100%'
               }}
             >
-              <GeminiSparkle size={24} className={isStreaming ? 'pulsing' : ''} />
+              <div
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: '50%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  marginTop: 2
+                }}
+              >
+                <GeminiSparkle size={24} className={isStreaming ? 'pulsing' : ''} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <MarkdownRenderer content={streamingText} cwd={cwd} />
+              </div>
             </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <MarkdownRenderer content={streamingText} cwd={cwd} />
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Barra de Prompt fixa no rodapé com gradiente suave */}
       <div
+        ref={composerRef}
         style={{
           position: 'absolute',
           bottom: 0,
@@ -699,6 +883,15 @@ ${isPreviewable(a.name) ? 'Clique para visualizar no app' : 'Clique para abrir n
             onLogin={onLogin}
             loginPending={loginPending}
             authError={authError}
+            isNativeEngine={isNativeEngine}
+            planActive={planActive}
+            onTogglePlanMode={onTogglePlanMode}
+            contextUsage={contextUsage}
+            onCompact={onCompact}
+            uiMode={uiMode}
+            reasoningEffort={reasoningEffort}
+            onSelectReasoningEffort={onSelectReasoningEffort}
+            conversationId={conversationId}
           />
         </div>
       </div>

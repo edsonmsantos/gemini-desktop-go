@@ -2,10 +2,12 @@ import React, { useRef, useEffect, useState, useCallback } from 'react'
 import { MicIcon, PlusIcon, SendIcon, StopIcon, FileIcon, CloseIcon, ZapIcon, SpinnerIcon, ClipboardIcon } from './icons'
 import { ModelSelect } from './ModelSelect'
 import { ModeSelect } from './ModeSelect'
-import { Model, ModesInfo, SavedPrompt, Skill } from '../types'
+import { ContextMeter } from './ContextMeter'
+import { ContextUsage, Model, ModesInfo, SavedPrompt, Skill } from '../types'
 import { uploadAttachment, pasteClipboardImage } from '../api'
 import { selectFilesViaWails, fetchSkills, fetchSavedPrompts } from '../api'
 import { PromptsPalette } from './PromptsPalette'
+import { GoalBar } from './GoalBar'
 
 interface PromptBarProps {
   draftResetKey?: number
@@ -28,6 +30,15 @@ interface PromptBarProps {
   onLogin?: () => void
   loginPending?: boolean
   authError?: string | null
+  isNativeEngine?: boolean
+  planActive?: boolean
+  onTogglePlanMode?: () => void
+  contextUsage?: ContextUsage | null
+  onCompact?: () => Promise<void> | void
+  uiMode?: 'simple' | 'complete'
+  reasoningEffort?: string
+  onSelectReasoningEffort?: (effort: string) => void
+  conversationId?: string
 }
 
 function getBasename(path: string): string {
@@ -94,6 +105,20 @@ const SkillItemRow: React.FC<SkillItemRowProps> = ({ skill, isSelected, onSelect
               ({skill.name})
             </span>
           )}
+          {skill.scope === 'managed' && (
+            <span
+              style={{
+                fontSize: 10,
+                padding: '1px 5px',
+                borderRadius: 4,
+                backgroundColor: 'var(--bg-pill)',
+                color: 'var(--accent-blue)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {skill.packName || skill.packSlug || 'Pacote'}
+            </span>
+          )}
         </div>
         {skill.description && (
           <span
@@ -134,7 +159,16 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
   locked = false,
   onLogin,
   loginPending = false,
-  authError = null
+  authError = null,
+  isNativeEngine = false,
+  planActive = false,
+  onTogglePlanMode,
+  contextUsage = null,
+  onCompact,
+  uiMode = 'simple',
+  reasoningEffort = 'high',
+  onSelectReasoningEffort,
+  conversationId
 }) => {
   const [prompt, setPrompt] = useState<string>('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -214,7 +248,17 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
           setSkillsError(null)
           fetchSkills(cwd)
             .then((res) => {
-              setSkills(res.skills)
+              const base = res.skills || []
+              if (isNativeEngine) {
+                const builtins: Skill[] = [
+                  { slug: 'compact', name: 'Compactar contexto', description: 'Resume o histórico antigo em checkpoint (/compact [foco])', scope: 'workspace', path: 'builtin:compact' },
+                  { slug: 'plan', name: 'Modo Plano', description: 'Ativa exploração e aprovação prévia de plano (/plan off para sair)', scope: 'workspace', path: 'builtin:plan' }
+                ]
+                const slugs = new Set(base.map((s) => s.slug))
+                setSkills([...builtins.filter((b) => !slugs.has(b.slug)), ...base])
+              } else {
+                setSkills(base)
+              }
               setIsLoadingSkills(false)
             })
             .catch(() => {
@@ -247,7 +291,7 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
         if (showPrompts) setShowPrompts(false)
       }
     },
-    [showSkills, showPrompts, cwd]
+    [showSkills, showPrompts, cwd, isNativeEngine]
   )
 
   // Filtragem e organização de skills por escopo
@@ -263,8 +307,11 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
 
   const wsSkills = filteredSkills.filter((s) => s.scope === 'workspace')
   const userSkills = filteredSkills.filter((s) => s.scope === 'user')
-  const hasBothScopes = wsSkills.length > 0 && userSkills.length > 0
-  const displayList = hasBothScopes ? [...wsSkills, ...userSkills] : filteredSkills
+  const managedSkills = filteredSkills.filter((s) => s.scope === 'managed')
+  const activeScopesCount =
+    (wsSkills.length > 0 ? 1 : 0) + (userSkills.length > 0 ? 1 : 0) + (managedSkills.length > 0 ? 1 : 0)
+  const hasMultipleScopes = activeScopesCount > 1
+  const displayList = hasMultipleScopes ? [...wsSkills, ...userSkills, ...managedSkills] : filteredSkills
 
   useEffect(() => {
     setSelectedIndex(0)
@@ -360,16 +407,18 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
     })
   }
 
-  const canSend = (prompt.trim().length > 0 || files.length > 0) && !isStreaming && !locked
+  // Durante um turno ativo o envio continua permitido: o prompt é enfileirado
+  // (steering) e passa a ser o próximo turno quando o atual terminar.
+  const canSend = (prompt.trim().length > 0 || files.length > 0) && !locked
 
   const submitPrompt = useCallback(() => {
     const text = prompt.trim()
-    if ((!text && files.length === 0) || isStreaming || locked) return
+    if ((!text && files.length === 0) || locked) return
     setPrompt('')
     setShowSkills(false)
     setShowPrompts(false)
     onSend(text)
-  }, [prompt, files.length, isStreaming, locked, onSend])
+  }, [prompt, files.length, locked, onSend])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     handlePasteKeyDown(e)
@@ -715,7 +764,7 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
           )}
 
           {!isLoadingSkills && !skillsError && displayList.length > 0 && (
-            hasBothScopes ? (
+            hasMultipleScopes ? (
               <>
                 {wsSkills.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -765,6 +814,34 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
                       return (
                         <SkillItemRow
                           key={`usr-${sk.slug}`}
+                          skill={sk}
+                          isSelected={isSelected}
+                          onSelect={() => handleSelectSkill(sk)}
+                        />
+                      )
+                    })}
+                  </div>
+                )}
+                {managedSkills.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: (wsSkills.length > 0 || userSkills.length > 0) ? 4 : 0 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.05em',
+                        color: 'var(--text-muted)',
+                        padding: '6px 12px 2px 12px'
+                      }}
+                    >
+                      Pacotes do seu grupo
+                    </div>
+                    {managedSkills.map((sk) => {
+                      const idx = displayList.indexOf(sk)
+                      const isSelected = idx === selectedIndex
+                      return (
+                        <SkillItemRow
+                          key={`mgr-${sk.slug}`}
                           skill={sk}
                           isSelected={isSelected}
                           onSelect={() => handleSelectSkill(sk)}
@@ -915,6 +992,8 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
         </div>
       )}
 
+      {conversationId && <GoalBar conversationId={conversationId} uiMode={uiMode} />}
+
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
         {/* Botão Colar imagem da clipboard (fallback nativo do WebKitGTK) */}
         <button
@@ -1033,8 +1112,8 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
           paddingLeft: 38
         }}
       >
-        {/* Dropdowns de Modelo e Modo */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {/* Dropdowns de Modelo, Modo, Plano e ContextMeter */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <ModelSelect
             models={models}
             selectedModelId={selectedModelId}
@@ -1046,6 +1125,63 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
               modes={modes}
               selectedModeId={selectedModeId}
               onSelectMode={onSelectMode}
+              disabled={isStreaming}
+            />
+          )}
+          {(isNativeEngine || planActive) && onTogglePlanMode && (
+            <button
+              type="button"
+              disabled={isStreaming}
+              onClick={onTogglePlanMode}
+              title={planActive ? 'Modo Plano ativo — clique para desativar (/plan off)' : 'Ativar Modo Plano (/plan)'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '0 10px',
+                height: 26,
+                borderRadius: 12,
+                border: planActive ? '1px solid var(--accent-blue)' : '1px solid var(--border-card)',
+                backgroundColor: planActive ? 'rgba(66, 133, 244, 0.16)' : 'var(--bg-pill)',
+                color: planActive ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                fontSize: 11.5,
+                fontWeight: planActive ? 600 : 500,
+                cursor: isStreaming ? 'not-allowed' : 'pointer',
+                opacity: isStreaming ? 0.6 : 1
+              }}
+            >
+              <span>{planActive ? '● Plano ativo' : 'Plano'}</span>
+            </button>
+          )}
+          {uiMode === 'complete' && isNativeEngine && onSelectReasoningEffort && (
+            <select
+              value={reasoningEffort || 'high'}
+              disabled={isStreaming}
+              onChange={(e) => onSelectReasoningEffort(e.target.value)}
+              title="Esforço de raciocínio (Thinking)"
+              style={{
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 12,
+                border: '1px solid var(--border-card)',
+                backgroundColor: 'var(--bg-pill)',
+                color: 'var(--text-secondary)',
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: isStreaming ? 'not-allowed' : 'pointer'
+              }}
+            >
+              <option value="off">Thinking: Off</option>
+              <option value="low">Thinking: Baixo</option>
+              <option value="medium">Thinking: Médio</option>
+              <option value="high">Thinking: Alto</option>
+            </select>
+          )}
+          {contextUsage && (
+            <ContextMeter
+              usage={contextUsage}
+              canCompact={isNativeEngine}
+              onCompact={onCompact}
               disabled={isStreaming}
             />
           )}

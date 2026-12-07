@@ -81,18 +81,25 @@ func (s *Server) BroadcastLicenseStatus(state license.State) {
 }
 
 // licenseBlocked informa se o uso deve ser impedido por falta de licença.
-// O modo desenvolvedor libera o uso sem licença.
 func (s *Server) licenseBlocked() bool {
-	if s.IsDeveloperMode() {
-		return false
-	}
 	return s.licenseStatus().Blocked()
 }
 
 // GET /api/license
 func (s *Server) handleLicense(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(s.licenseStatus())
+	state := s.licenseStatus()
+	if !state.Determined {
+		s.licenseMu.RLock()
+		hasVerifier := s.licenseVerifier != nil && s.licenseFn == nil
+		s.licenseMu.RUnlock()
+		if hasVerifier {
+			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			state = s.verifyLicense(ctx)
+			cancel()
+		}
+	}
+	_ = json.NewEncoder(w).Encode(state)
 }
 
 // POST /api/license/refresh
@@ -109,6 +116,40 @@ func (s *Server) handleLicenseRefresh(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(state)
 }
 
+// POST /api/license/activate {email, activationCode?}
+func (s *Server) handleLicenseActivate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	var req struct {
+		Email          string `json:"email"`
+		ActivationCode string `json:"activationCode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "JSON inválido"})
+		return
+	}
+
+	s.licenseMu.RLock()
+	verifier := s.licenseVerifier
+	s.licenseMu.RUnlock()
+	if verifier == nil {
+		_ = json.NewEncoder(w).Encode(license.State{Determined: false})
+		return
+	}
+
+	if err := verifier.SetCredentials(req.Email, req.ActivationCode); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Falha ao salvar credenciais de licença"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	state := s.refreshLicense(ctx)
+	_ = json.NewEncoder(w).Encode(state)
+}
+
 // requireLicensed escreve 412 e devolve false quando não há licença válida.
 // Uso: no início dos handlers que disparam turnos, junto de
 // requireAgentAuthenticated.
@@ -118,8 +159,17 @@ func (s *Server) requireLicensed(w http.ResponseWriter) bool {
 	}
 	state := s.licenseStatus()
 	msg := "Sua conta Google não tem uma licença ativa para usar o Gemini Desktop."
-	if state.Reason == license.ReasonDeviceLimitReached {
+	switch state.Reason {
+	case license.ReasonDeviceLimitReached:
 		msg = "Esta conta atingiu o limite máximo de dispositivos autorizados."
+	case license.ReasonInvalidToken, license.ReasonExpiredToken:
+		msg = "Sua sessão Google expirou ou precisa ser revalidada. Faça login novamente."
+	case license.ReasonInvalidActivationCode:
+		msg = "O e-mail ou código de ativação informado é inválido."
+	case license.ReasonAccountMismatch:
+		msg = "O e-mail da licença não corresponde à conta Google conectada no Gemini."
+	case license.ReasonNotConfigured:
+		msg = "A verificação de licença não está configurada corretamente nesta build."
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusPreconditionFailed)

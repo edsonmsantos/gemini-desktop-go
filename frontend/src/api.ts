@@ -1,4 +1,4 @@
-import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, Conversation, DiagnosticsInfo, ExecutionMode, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, LicenseStatus, MCPResponse, MCPServer, Message, Model, RemovePolicyResponse, RuntimeConfig, SavedPrompt, ScheduledRun, ScheduledTask, SearchResult, SkillsResponse, SourceResolution, TelegramStatus, UpdateInfo, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
+import { AgentAuthResponse, AgentInfo, Artifact, BrowserApproval, BrowserStatus, BrowserWizardState, CapabilitiesResponse, ChangedFilesResponse, ContextUsage, Conversation, CustomProvider, DiagnosticsInfo, EnginesState, ExecutionMode, FileContent, FileDiffResponse, FolderInfo, InstallPolicyResponse, LicenseStatus, MCPResponse, MCPServer, Message, Model, PlanEntry, RemovePolicyResponse, RuntimeConfig, SavedPrompt, ScheduledRun, ScheduledTask, SearchResult, SkillsResponse, SourceResolution, TelegramStatus, UpdateInfo, UserQuestionAnswer, Workspace, WorkspaceInstructionFile, WSEvent } from './types'
 
 declare module 'react' {
   // Permite custom properties (--var) em objetos de estilo
@@ -270,7 +270,9 @@ async function throwFriendly(res: Response, fallback: string): Promise<never> {
   throw new Error(message || fallback)
 }
 
-export async function sendPrompt(conversationId: string, text: string, files?: string[]): Promise<void> {
+// sendPrompt envia um prompt. Retorna "queued" quando havia um turno ativo e o
+// prompt foi enfileirado (steering), ou "started" quando iniciou um novo turno.
+export async function sendPrompt(conversationId: string, text: string, files?: string[]): Promise<'started' | 'queued'> {
   const payload: { text: string; files?: string[] } = { text }
   if (files && files.length > 0) {
     payload.files = files
@@ -283,6 +285,12 @@ export async function sendPrompt(conversationId: string, text: string, files?: s
   })
   if (!res.ok) {
     await throwFriendly(res, 'Falha ao enviar prompt')
+  }
+  try {
+    const data = await res.json()
+    return data?.status === 'queued' ? 'queued' : 'started'
+  } catch {
+    return 'started'
   }
 }
 
@@ -428,6 +436,64 @@ export async function openArtifactFolder(path: string): Promise<boolean> {
   }
 }
 
+// fetchGoal lê o objetivo durável da conversa.
+export async function fetchGoal(conversationId: string): Promise<string> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/conversations/${encodeURIComponent(conversationId)}/goal`)
+    if (!res.ok) return ''
+    const data = await res.json()
+    return typeof data.goal === 'string' ? data.goal : ''
+  } catch {
+    return ''
+  }
+}
+
+// saveGoal define (ou limpa, com "") o objetivo durável da conversa.
+export async function saveGoal(conversationId: string, goal: string): Promise<boolean> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/conversations/${encodeURIComponent(conversationId)}/goal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal })
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+// fetchOpenWithApps lista os aplicativos instalados capazes de abrir um caminho
+// (editores e terminais), usado pelo submenu "Abrir com...".
+export interface OpenWithApp {
+  id: string
+  label: string
+}
+
+export async function fetchOpenWithApps(): Promise<OpenWithApp[]> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/open-with`)
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data.apps) ? data.apps : []
+  } catch {
+    return []
+  }
+}
+
+// openPathWith abre um arquivo ou diretório com o aplicativo indicado.
+export async function openPathWith(path: string, app: string): Promise<boolean> {
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/open-with`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, app })
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 // copyToClipboard copia texto para a área de transferência de forma robusta
 // compatível com WebKitGTK / Wails (evita travamento de navigator.clipboard)
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -522,14 +588,17 @@ export async function cancelTurn(sessionId?: string): Promise<void> {
 }
 
 type EventCallback = (event: WSEvent) => void
+type OpenCallback = () => void
 
 export class WSManager {
   private ws: WebSocket | null = null
   private listeners: Set<EventCallback> = new Set()
+  private openListeners: Set<OpenCallback> = new Set()
   private reconnectTimer: number | null = null
   private backoffMs = 1000
   private maxBackoffMs = 10000
   private isDestroyed = false
+  private everConnected = false
 
   connect() {
     if (this.isDestroyed) return
@@ -543,6 +612,13 @@ export class WSManager {
 
       this.ws.onopen = () => {
         this.backoffMs = 1000
+        // Após uma reconexão, eventos podem ter sido perdidos enquanto a conexão
+        // esteve caída. Avisa os interessados para reconciliarem o estado.
+        const isReconnect = this.everConnected
+        this.everConnected = true
+        if (isReconnect) {
+          this.openListeners.forEach((listener) => listener())
+        }
       }
 
       this.ws.onmessage = (event) => {
@@ -584,6 +660,14 @@ export class WSManager {
     }
   }
 
+  /** Registra callback disparado quando o WS reconecta após uma queda. */
+  onReconnect(listener: OpenCallback): () => void {
+    this.openListeners.add(listener)
+    return () => {
+      this.openListeners.delete(listener)
+    }
+  }
+
   destroy() {
     this.isDestroyed = true
     if (this.reconnectTimer !== null) {
@@ -614,9 +698,64 @@ export async function fetchSkills(cwd?: string, bypassCache = false): Promise<Sk
     throw new Error('Falha ao carregar skills')
   }
   const data = (await res.json()) as SkillsResponse
-  const normalized: SkillsResponse = { ...data, skills: data.skills ?? [] }
+  const normalized: SkillsResponse = {
+    ...data,
+    skills: data.skills ?? [],
+    groups: data.groups ?? [],
+    packs: data.packs ?? [],
+  }
   skillsClientCache.set(key, { data: normalized, timestamp: Date.now() })
   return normalized
+}
+
+export async function syncSkillPacks(): Promise<{ ok: boolean; error?: string }> {
+  const res = await authFetch(`${getBaseURL()}/api/skills/sync`, { method: 'POST' })
+  skillsClientCache.clear()
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+  if (!res.ok && !data.error) {
+    throw new Error('Falha ao sincronizar pacotes de skills')
+  }
+  return { ok: !!data.ok, error: data.error }
+}
+
+export async function toggleSkillPack(slug: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+  const res = await authFetch(`${getBaseURL()}/api/skills/packs/${encodeURIComponent(slug)}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+  skillsClientCache.clear()
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+  if (!res.ok) {
+    throw new Error(data.error || 'Falha ao alterar pacote de skills')
+  }
+  return { ok: !!data.ok, error: data.error }
+}
+
+export async function saveSkillVaultSecret(skillSlug: string, id: number, value: string): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/skills/vault`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ skillSlug, id, value }),
+  })
+  skillsClientCache.clear()
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string }
+    throw new Error(data.error || 'Falha ao salvar credencial no Vault')
+  }
+}
+
+export async function deleteSkillVaultSecret(skillSlug: string, id: number): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/skills/vault`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ skillSlug, id }),
+  })
+  skillsClientCache.clear()
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string }
+    throw new Error(data.error || 'Falha ao remover credencial do Vault')
+  }
 }
 
 export async function fetchMCPServers(): Promise<MCPResponse> {
@@ -718,6 +857,123 @@ export async function refreshLicense(): Promise<LicenseStatus> {
     throw new Error(data?.error || 'Falha ao revalidar a licença')
   }
   return data as LicenseStatus
+}
+
+export async function activateLicense(email: string, activationCode: string): Promise<LicenseStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/license/activate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, activationCode })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || 'Falha ao ativar a licença')
+  }
+  return data as LicenseStatus
+}
+
+export interface StivetecUsage {
+  plan: string
+  tokens: number
+  inputTokens: number
+  cacheTokens: number
+  outputTokens: number
+  requests: number
+  costPercent: number
+  costPercentTenths?: number
+  limitReached: boolean
+}
+
+export interface StivetecStatus {
+  active: boolean
+  available: boolean
+  plan?: string
+  usage?: StivetecUsage | null
+  error?: string
+  code?: string
+}
+
+export async function fetchStivetecStatus(): Promise<StivetecStatus> {
+  const res = await authFetch(`${getBaseURL()}/api/stivetec/status`)
+  if (!res.ok) throw new Error('Falha ao consultar o modo de tokens')
+  return (await res.json()) as StivetecStatus
+}
+
+export async function syncStivetecCredential(): Promise<{ ok: boolean; plan: string; combo: string }> {
+  const res = await authFetch(`${getBaseURL()}/api/stivetec/sync`, { method: 'POST' })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw new Error(data?.error || 'Falha ao sincronizar a credencial')
+  }
+  return await res.json()
+}
+
+export async function fetchEngines(): Promise<EnginesState> {
+  const res = await authFetch(`${getBaseURL()}/api/engines`)
+  if (!res.ok) {
+    throw new Error('Falha ao listar motores de IA')
+  }
+  return (await res.json()) as EnginesState
+}
+
+export async function selectEngine(payload: {
+  engineId: string
+  baseURL?: string
+  apiKey?: string
+  reasoningEffort?: string
+  uiMode?: 'simple' | 'complete'
+  synthesisModel?: string
+  defaultModel?: string
+}): Promise<EnginesState> {
+  const res = await authFetch(`${getBaseURL()}/api/engines/select`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(text || 'Falha ao configurar motor de IA')
+  }
+  return (await res.json()) as EnginesState
+}
+
+export async function fetchCustomProviders(): Promise<CustomProvider[]> {
+  const res = await authFetch(`${getBaseURL()}/api/providers/custom`)
+  if (!res.ok) throw new Error('Falha ao listar provedores personalizados')
+  const data = await res.json()
+  return (data?.providers || []) as CustomProvider[]
+}
+
+export async function saveCustomProvider(payload: {
+  id?: string
+  name: string
+  baseURL: string
+  apiKey?: string
+  defaultModel?: string
+  reasoningEffort?: string
+}): Promise<{ id: string; providers: CustomProvider[] }> {
+  const res = await authFetch(`${getBaseURL()}/api/providers/custom`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(text || 'Falha ao salvar provedor')
+  }
+  return await res.json()
+}
+
+export async function deleteCustomProvider(id: string): Promise<CustomProvider[]> {
+  const res = await authFetch(`${getBaseURL()}/api/providers/custom/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(text || 'Falha ao excluir provedor')
+  }
+  const data = await res.json()
+  return (data?.providers || []) as CustomProvider[]
 }
 
 /**
@@ -1047,7 +1303,7 @@ export async function getRuntimeConfig(): Promise<RuntimeConfig> {
   return res.json()
 }
 
-export async function updateRuntimeConfig(updates: { developerMode?: boolean; updateChannel?: string; autoUpdateCheck?: boolean; defaultExecutionMode?: 'ask' | 'full' | 'total' }): Promise<RuntimeConfig> {
+export async function updateRuntimeConfig(updates: { developerMode?: boolean; updateChannel?: string; autoUpdateCheck?: boolean; defaultExecutionMode?: 'ask' | 'full' | 'total'; nativeDynamicMCP?: boolean; telemetry?: boolean }): Promise<RuntimeConfig> {
   const res = await authFetch(`${getBaseURL()}/api/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1078,11 +1334,13 @@ export async function fetchFileDiff(path: string, cwd?: string): Promise<FileDif
   return res.json()
 }
 
-export async function openInEditor(path: string): Promise<void> {
+// openInEditor abre um arquivo no editor/app padrão. Aceita caminho relativo ao
+// workspace (cwd) e, opcionalmente, um app específico (id de open-with).
+export async function openInEditor(path: string, cwd?: string, app?: string): Promise<void> {
   const res = await authFetch(`${getBaseURL()}/api/dev/open-in-editor`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path })
+    body: JSON.stringify({ path, cwd, app })
   })
   if (!res.ok) {
     const text = await res.text()
@@ -1297,6 +1555,79 @@ export async function exportConversationsBulk(): Promise<{
     throw new Error(errText || `Falha ao exportar conversas (${res.status})`)
   }
   return res.json()
+}
+
+export async function respondUserQuestion(
+  callId: string,
+  answers: UserQuestionAnswer[],
+  skipped = false,
+): Promise<void> {
+  const res = await authFetch(`${getBaseURL()}/api/question/respond`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ callId, answers, skipped }),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(text || `Falha ao responder pergunta (${res.status})`)
+  }
+}
+
+export async function setConversationPlanMode(
+  conversationId: string,
+  active: boolean,
+): Promise<{ status: string; active: boolean }> {
+  const res = await authFetch(`${getBaseURL()}/api/conversations/${encodeURIComponent(conversationId)}/plan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active }),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(text || `Falha ao alterar modo plano (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function compactConversation(
+  conversationId: string,
+  focus?: string,
+): Promise<{
+  status: string
+  compacted: boolean
+  removedCount: number
+  retainedCount: number
+  tokensBefore: number
+  tokensAfter: number
+  tokenUsage?: ContextUsage
+}> {
+  const res = await authFetch(`${getBaseURL()}/api/conversations/${encodeURIComponent(conversationId)}/compact`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(focus ? { focus } : {}),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(text || `Falha ao compactar contexto (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchConversationState(conversationId: string): Promise<{
+  planActive: boolean
+  tokenUsage: ContextUsage | null
+  todos: PlanEntry[] | null
+  running: boolean
+}> {
+  const fallback = { planActive: false, tokenUsage: null, todos: null, running: false }
+  try {
+    const res = await authFetch(`${getBaseURL()}/api/conversations/${encodeURIComponent(conversationId)}/state`)
+    if (!res.ok) return fallback
+    const data = await res.json()
+    return { ...fallback, ...data }
+  } catch {
+    return fallback
+  }
 }
 
 

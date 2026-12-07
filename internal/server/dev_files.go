@@ -101,16 +101,52 @@ func (s *Server) handleDevFileDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	oldContent, _ := runGit(cwd, "show", "HEAD:"+rel)
-	newContent, err := runGit(cwd, "show", ":"+rel) // versão no índice; fallback abaixo
+	// "Novo" é sempre a árvore de trabalho: as mudanças do agente/usuário
+	// costumam ficar não-staged, e comparar HEAD com o ÍNDICE devolvia o mesmo
+	// conteúdo (diff vazio) mesmo com o arquivo alterado.
+	newContent, err := runGit(cwd, "show", ":"+rel) // fallback: versão do índice
+	if worktree, rerr := os.ReadFile(filepath.Join(cwd, rel)); rerr == nil {
+		newContent = string(worktree)
+		err = nil
+	}
 	if err != nil {
 		newContent = readWorkspaceFile(cwd, rel)
 	}
 
+	oldContent, _ := runGit(cwd, "show", "HEAD:"+rel)
+	// Arquivo novo (não existe no HEAD) ou renomeado: tenta o primeiro pai/ÍNDICE.
+	if strings.TrimSpace(oldContent) == "" && strings.TrimSpace(newContent) != "" {
+		if staged, serr := runGit(cwd, "show", ":"+rel); serr == nil && staged != newContent {
+			oldContent = staged
+		}
+	}
+
+	// Arquivos muito grandes ou binários não têm diff útil e travariam a UI.
+	const maxDiffBytes = 512 * 1024
+	truncated := false
+	if len(oldContent) > maxDiffBytes {
+		oldContent = oldContent[:maxDiffBytes]
+		truncated = true
+	}
+	if len(newContent) > maxDiffBytes {
+		newContent = newContent[:maxDiffBytes]
+		truncated = true
+	}
+	if strings.ContainsRune(oldContent, 0) || strings.ContainsRune(newContent, 0) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"path":    rel,
+			"oldText": "",
+			"newText": "",
+			"binary":  true,
+		})
+		return
+	}
+
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"path":    rel,
-		"oldText": oldContent,
-		"newText": newContent,
+		"path":      rel,
+		"oldText":   oldContent,
+		"newText":   newContent,
+		"truncated": truncated,
 	})
 }
 
@@ -128,19 +164,56 @@ func (s *Server) handleDevOpenInEditor(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Path string `json:"path"`
+		CWD  string `json:"cwd"`
+		App  string `json:"app"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	clean, err := s.ValidateArtifactPath(strings.TrimSpace(req.Path))
-	if err != nil {
-		if os.IsNotExist(err) {
-			http.Error(w, "caminho não encontrado", http.StatusNotFound)
+	// Aceita caminho absoluto ou relativo ao workspace (cwd). O arquivo aberto
+	// veio da lista de mudanças do Git, então pode não estar na allowlist de
+	// artefatos — validamos a existência e que o cwd é um workspace autorizado.
+	target := strings.TrimSpace(req.Path)
+	if !filepath.IsAbs(target) {
+		cwd := strings.TrimSpace(req.CWD)
+		if cwd == "" {
+			cwd = s.defaultCWD
+		}
+		dir, derr := s.ResolveAllowedPath(cwd, true)
+		if derr != nil {
+			http.Error(w, "workspace não autorizado: "+derr.Error(), http.StatusForbidden)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusForbidden)
+		target = filepath.Join(dir, target)
+	}
+	if _, statErr := os.Stat(target); statErr != nil {
+		http.Error(w, "caminho não encontrado", http.StatusNotFound)
+		return
+	}
+	clean := filepath.Clean(target)
+
+	// App específico opcional (ex.: "vscode", "cursor", "zed", "filemanager").
+	if appID := strings.TrimSpace(req.App); appID != "" {
+		app, bin, aerr := resolveOpenWith(appID)
+		if aerr != nil {
+			http.Error(w, "aplicativo não instalado: "+appID, http.StatusServiceUnavailable)
+			return
+		}
+		args := []string{clean}
+		if app.Args != nil {
+			args = app.Args(clean)
+		}
+		cmd := exec.Command(bin, args...)
+		sysproc.HideConsole(cmd)
+		if err := cmd.Start(); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		go func() { _ = cmd.Wait() }()
+		_ = json.NewEncoder(w).Encode(map[string]string{"ok": "true", "path": clean})
 		return
 	}
 

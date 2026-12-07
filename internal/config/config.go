@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,35 +15,75 @@ import (
 	"time"
 )
 
+// DefaultBackendURL é a URL padrão do servidor de atualizações e licenças.
+// Pode ser sobrescrita em tempo de compilação via:
+//
+//	-ldflags "-X geminidesktop-go/internal/config.DefaultBackendURL=..."
+var DefaultBackendURL = "https://gemini.stivetec.com"
+
 // AgentConfig define o comando e argumentos para execução do agente ACP
 type AgentConfig struct {
 	Command string   `json:"command"`
 	Args    []string `json:"args,omitempty"`
 }
 
+// EngineConfig configura o motor de execução (ACP ou motor nativo direto via API).
+type EngineConfig struct {
+	Type            string `json:"type,omitempty"`     // "acp" (padrão) | "native"
+	Provider        string `json:"provider,omitempty"` // "deepseek" | "commandcode" | "custom"
+	BaseURL         string `json:"baseURL,omitempty"`
+	APIKey          string `json:"apiKey,omitempty"`
+	DefaultModel    string `json:"defaultModel,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"` // "", "off", "low", "medium", "high"
+	// SynthesisModel, quando preenchido, ativa a etapa final de síntese: o motor
+	// principal executa as ferramentas e este modelo (sem ferramentas) escreve a
+	// resposta ao usuário. Vazio = desligado (comportamento padrão).
+	SynthesisModel string `json:"synthesisModel,omitempty"`
+}
+
+// CustomProvider é um provedor OpenAI-compatível salvo pelo usuário, para
+// reutilização. Vários podem coexistir; o Engine seleciona um por ID.
+type CustomProvider struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	BaseURL         string `json:"baseURL"`
+	APIKey          string `json:"apiKey,omitempty"`
+	DefaultModel    string `json:"defaultModel,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	CreatedAt       int64  `json:"createdAt,omitempty"`
+	UpdatedAt       int64  `json:"updatedAt,omitempty"`
+}
+
 // Config representa as configurações locais do Gemini Desktop
 type Config struct {
-	Agent                      AgentConfig `json:"agent"`
-	CLIPath                    string      `json:"cliPath,omitempty"` // Mantido para retrocompatibilidade
-	DefaultCWD                 string      `json:"defaultCwd"`
-	Port                       int         `json:"port"`
-	TempWorkspacesDir          string      `json:"tempWorkspacesDir,omitempty"`
-	Notifications              *bool       `json:"notifications,omitempty"` // nil = habilitado (default)
-	TurnTimeoutSec             *int        `json:"turnTimeoutSec,omitempty"`
-	BrowserBridgePort          int         `json:"browserBridgePort,omitempty"`
-	BrowserBridgeTokenPath     string      `json:"browserBridgeTokenPath,omitempty"`
-	BrowserBridgeInProcess     *bool       `json:"browserBridgeInProcess,omitempty"`
-	BrowserBridgeUpdateBaseURL string      `json:"browserBridgeUpdateBaseURL,omitempty"`
-	UpdateBaseURL              string      `json:"updateBaseURL,omitempty"`
-	AutoUpdateCheck            *bool       `json:"autoUpdateCheck,omitempty"` // nil = habilitado (default true)
-	UpdateChannel              string      `json:"updateChannel,omitempty"`   // "stable" (default) ou "dev"
-	LicenseBaseURL             string      `json:"licenseBaseURL,omitempty"`  // vazio usa updateBaseURL
-	LicenseRequiredFlag        *bool       `json:"licenseRequired,omitempty"` // nil = true
-	DeveloperMode              *bool       `json:"developerMode,omitempty"`   // nil ou false = desligado (default), true = ligado
-	ScreenshotsBaseDir         string      `json:"screenshotsBaseDir,omitempty"`
-	UserSkillsDir              string         `json:"userSkillsDir,omitempty"`
-	DefaultExecutionMode       string         `json:"defaultExecutionMode,omitempty"` // "ask" (padrão) ou "full"
-	Telegram                   TelegramConfig `json:"telegram,omitempty"`
+	Agent  AgentConfig  `json:"agent"`
+	Engine EngineConfig `json:"engine,omitempty"`
+	// CustomProviders guarda os provedores personalizados cadastrados. O motor
+	// nativo ativo referencia um deles por Engine.Provider="custom:<id>".
+	CustomProviders            []CustomProvider `json:"customProviders,omitempty"`
+	UIMode                     string           `json:"uiMode,omitempty"`  // "simple" (padrão) | "complete"
+	CLIPath                    string           `json:"cliPath,omitempty"` // Mantido para retrocompatibilidade
+	DefaultCWD                 string           `json:"defaultCwd"`
+	Port                       int              `json:"port"`
+	TempWorkspacesDir          string           `json:"tempWorkspacesDir,omitempty"`
+	Notifications              *bool            `json:"notifications,omitempty"` // nil = habilitado (default)
+	TurnTimeoutSec             *int             `json:"turnTimeoutSec,omitempty"`
+	NativeDynamicMCP           *bool            `json:"nativeDynamicMCP,omitempty"` // nil = habilitado (padrão)
+	Telemetry                  *bool            `json:"telemetry,omitempty"`        // nil = habilitado (padrão)
+	BrowserBridgePort          int              `json:"browserBridgePort,omitempty"`
+	BrowserBridgeTokenPath     string           `json:"browserBridgeTokenPath,omitempty"`
+	BrowserBridgeInProcess     *bool            `json:"browserBridgeInProcess,omitempty"`
+	BrowserBridgeUpdateBaseURL string           `json:"browserBridgeUpdateBaseURL,omitempty"`
+	UpdateBaseURL              string           `json:"updateBaseURL,omitempty"`
+	AutoUpdateCheck            *bool            `json:"autoUpdateCheck,omitempty"` // nil = habilitado (default true)
+	UpdateChannel              string           `json:"updateChannel,omitempty"`   // "stable" (default) ou "dev"
+	LicenseBaseURL             string           `json:"licenseBaseURL,omitempty"`  // vazio usa updateBaseURL
+	LicenseRequiredFlag        *bool            `json:"licenseRequired,omitempty"` // nil = true
+	DeveloperMode              *bool            `json:"developerMode,omitempty"`   // nil ou false = desligado (default), true = ligado
+	ScreenshotsBaseDir         string           `json:"screenshotsBaseDir,omitempty"`
+	UserSkillsDir              string           `json:"userSkillsDir,omitempty"`
+	DefaultExecutionMode       string           `json:"defaultExecutionMode,omitempty"` // "ask" (padrão) ou "full"
+	Telegram                   TelegramConfig   `json:"telegram,omitempty"`
 }
 
 // TelegramConfig armazena a configuração do bot de acesso remoto via Telegram.
@@ -92,6 +133,29 @@ func AgentModeForExecution(execMode string) string {
 		return "auto"
 	}
 	return "default"
+}
+
+// AgentModeForBinary traduz o tipo de execução para o ID de modo correspondente
+// ao binário ACP ativo (ex.: commandcode usa auto-accept/bypass em vez de auto).
+func AgentModeForBinary(binaryPath, execMode string) string {
+	base := strings.ToLower(strings.TrimSpace(binaryPath))
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	if base == "commandcode" || base == "cmd" {
+		switch execMode {
+		case ExecutionModeTotal:
+			return "bypass"
+		case ExecutionModeFull:
+			return "auto-accept"
+		default:
+			return "default"
+		}
+	}
+	return AgentModeForExecution(execMode)
 }
 
 // AutoApprovePermissions indica se as permissões devem ser aceitas sozinhas.
@@ -151,19 +215,31 @@ func (c *Config) AutoUpdateEnabled() bool {
 	return c == nil || c.AutoUpdateCheck == nil || *c.AutoUpdateCheck
 }
 
+// NativeDynamicMCPEnabled indica se os servidores MCP entram no motor nativo em
+// modo dinâmico (índice + ativação sob demanda em vez de todos os schemas por
+// passo). Padrão: habilitado.
+func (c *Config) NativeDynamicMCPEnabled() bool {
+	return c == nil || c.NativeDynamicMCP == nil || *c.NativeDynamicMCP
+}
+
+// TelemetryEnabled indica se o app envia heartbeats e eventos de erro
+// anonimizados ao servidor de licenças. Padrão: habilitado.
+func (c *Config) TelemetryEnabled() bool {
+	return c == nil || c.Telemetry == nil || *c.Telemetry
+}
+
 // GetUpdateBaseURL retorna a URL base configurada para o serviço de atualizações.
-// Precedência de campos: UpdateBaseURL > BrowserBridgeUpdateBaseURL > "".
+// Precedência de campos: UpdateBaseURL > BrowserBridgeUpdateBaseURL > DefaultBackendURL.
 func (c *Config) GetUpdateBaseURL() string {
-	if c == nil {
-		return ""
+	if c != nil {
+		if c.UpdateBaseURL != "" {
+			return c.UpdateBaseURL
+		}
+		if c.BrowserBridgeUpdateBaseURL != "" {
+			return c.BrowserBridgeUpdateBaseURL
+		}
 	}
-	if c.UpdateBaseURL != "" {
-		return c.UpdateBaseURL
-	}
-	if c.BrowserBridgeUpdateBaseURL != "" {
-		return c.BrowserBridgeUpdateBaseURL
-	}
-	return ""
+	return strings.TrimSpace(DefaultBackendURL)
 }
 
 // GetLicenseBaseURL retorna a URL base usada para validar licenças.
@@ -183,9 +259,39 @@ func (c *Config) GetLicenseBaseURL() string {
 }
 
 // LicenseRequired indica se a verificação de licença deve bloquear o uso
-// quando a conta não estiver autorizada (padrão true).
+// quando a conta não estiver autorizada. Mantido sempre ativo para evitar
+// bypass por edição manual do config.json.
 func (c *Config) LicenseRequired() bool {
-	return c == nil || c.LicenseRequiredFlag == nil || *c.LicenseRequiredFlag
+	return true
+}
+
+// IsGoogleAgentBinary informa se o binário/motor usa autenticação de conta Google
+// (agy ou gemini).
+func IsGoogleAgentBinary(binaryPath string) bool {
+	base := strings.ToLower(strings.TrimSpace(binaryPath))
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base == "" || base == "agy" || base == "gemini"
+}
+
+// IsNativeEngine informa se o motor configurado é o harness nativo (API direta).
+func (c *Config) IsNativeEngine() bool {
+	return c != nil && strings.EqualFold(strings.TrimSpace(c.Engine.Type), "native")
+}
+
+// IsGoogleLicenseMode retorna true apenas quando o motor ativo é ACP com agy/gemini.
+func (c *Config) IsGoogleLicenseMode() bool {
+	if c == nil {
+		return true
+	}
+	if c.IsNativeEngine() {
+		return false
+	}
+	return IsGoogleAgentBinary(c.Agent.Command)
 }
 
 // TurnTimeout retorna o timeout configurado para um turno.
@@ -251,9 +357,10 @@ func DefaultConfig() *Config {
 			Command: agentCmd,
 			Args:    agentArgs,
 		},
-		CLIPath:    agentCmd,
-		DefaultCWD: cwd,
-		Port:       8399,
+		CLIPath:       agentCmd,
+		DefaultCWD:    cwd,
+		Port:          8399,
+		UpdateBaseURL: strings.TrimSpace(DefaultBackendURL),
 	}
 }
 
@@ -354,12 +461,19 @@ func LoadOrInit(customPath string) (*Config, error) {
 				cfg.Port = 8399
 			}
 
+			// Migração: o formato antigo guardava um único provedor customizado
+			// inline (provider="custom" + baseURL/apiKey no engine). Converte
+			// para um registro em CustomProviders, sem perder a chave.
+			migratedProvider := cfg.migrateLegacyCustomProvider()
+
 			// Persiste a migração (ex.: gemini -> agy) para que o arquivo em
 			// disco reflita o agente realmente usado. Falhas não impedem o uso
 			// da config em memória.
-			if cfg.Agent.Command != origCmd || !slices.Equal(cfg.Agent.Args, origArgs) {
+			if cfg.Agent.Command != origCmd || !slices.Equal(cfg.Agent.Args, origArgs) || migratedProvider {
 				if serr := cfg.Save(path); serr != nil {
 					log.Printf("[aviso] falha ao persistir config migrado: %v", serr)
+				} else if migratedProvider {
+					log.Printf("[config] provedor customizado legado migrado para registro")
 				} else {
 					log.Printf("[config] agente atualizado em disco: %s %v", cfg.Agent.Command, cfg.Agent.Args)
 				}
@@ -435,3 +549,148 @@ func (c *Config) Save(customPath string) error {
 	return nil
 }
 
+// ---------------------------------------------------------------- Provedores Personalizados
+
+// FindCustomProvider devolve o provedor com o ID informado.
+func (c *Config) FindCustomProvider(id string) (*CustomProvider, bool) {
+	if c == nil {
+		return nil, false
+	}
+	id = strings.TrimSpace(id)
+	for i := range c.CustomProviders {
+		if c.CustomProviders[i].ID == id {
+			return &c.CustomProviders[i], true
+		}
+	}
+	return nil, false
+}
+
+// UpsertCustomProvider cria ou atualiza um provedor. Quando p.ID é vazio, gera
+// um novo identificador. Retorna o provedor efetivamente gravado.
+func (c *Config) UpsertCustomProvider(p CustomProvider) (CustomProvider, error) {
+	if c == nil {
+		return CustomProvider{}, fmt.Errorf("configuração nula")
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	p.DefaultModel = strings.TrimSpace(p.DefaultModel)
+	p.ReasoningEffort = strings.TrimSpace(p.ReasoningEffort)
+	p.ID = strings.TrimSpace(p.ID)
+
+	if p.Name == "" {
+		return CustomProvider{}, fmt.Errorf("nome do provedor é obrigatório")
+	}
+	if p.BaseURL == "" {
+		return CustomProvider{}, fmt.Errorf("base URL é obrigatória")
+	}
+
+	now := time.Now().UnixMilli()
+	if p.ID == "" {
+		p.ID = newProviderID()
+		p.CreatedAt = now
+		c.CustomProviders = append(c.CustomProviders, p)
+		return p, nil
+	}
+
+	for i := range c.CustomProviders {
+		if c.CustomProviders[i].ID == p.ID {
+			// API key vazia mantém a existente (a UI nunca recebe a chave em claro).
+			if p.APIKey == "" {
+				p.APIKey = c.CustomProviders[i].APIKey
+			}
+			if c.CustomProviders[i].CreatedAt != 0 {
+				p.CreatedAt = c.CustomProviders[i].CreatedAt
+			}
+			p.UpdatedAt = now
+			c.CustomProviders[i] = p
+			return p, nil
+		}
+	}
+	// ID informado mas inexistente: trata como criação com o ID dado.
+	p.CreatedAt = now
+	c.CustomProviders = append(c.CustomProviders, p)
+	return p, nil
+}
+
+// DeleteCustomProvider remove o provedor. Retorna false se não existia.
+func (c *Config) DeleteCustomProvider(id string) bool {
+	if c == nil {
+		return false
+	}
+	id = strings.TrimSpace(id)
+	for i := range c.CustomProviders {
+		if c.CustomProviders[i].ID == id {
+			c.CustomProviders = append(c.CustomProviders[:i], c.CustomProviders[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// ActiveCustomProvider devolve o provedor referenciado por Engine.Provider
+// ("custom:<id>") e se ele existe de fato.
+func (c *Config) ActiveCustomProvider() (*CustomProvider, bool) {
+	if c == nil || !strings.HasPrefix(c.Engine.Provider, "custom:") {
+		return nil, false
+	}
+	return c.FindCustomProvider(strings.TrimPrefix(c.Engine.Provider, "custom:"))
+}
+
+// migrateLegacyCustomProvider converte o formato antigo — um único provedor
+// customizado inline em Engine (provider="custom" + BaseURL/APIKey) — para um
+// registro em CustomProviders, preservando base URL e chave. Idempotente:
+// retorna true apenas quando algo mudou.
+func (c *Config) migrateLegacyCustomProvider() bool {
+	if c == nil {
+		return false
+	}
+	prov := strings.ToLower(strings.TrimSpace(c.Engine.Provider))
+	if prov != "custom" {
+		return false
+	}
+	baseURL := strings.TrimSpace(c.Engine.BaseURL)
+	apiKey := strings.TrimSpace(c.Engine.APIKey)
+	if baseURL == "" && apiKey == "" {
+		// "custom" sem nenhum dado não identifica provedor algum: volta para o
+		// DeepSeek direto, senão o seletor ficaria com um valor inexistente.
+		c.Engine.Provider = "deepseek"
+		return true
+	}
+
+	// Reaproveita um registro equivalente, se já existir.
+	for i := range c.CustomProviders {
+		if strings.EqualFold(strings.TrimRight(c.CustomProviders[i].BaseURL, "/"), strings.TrimRight(baseURL, "/")) {
+			c.Engine.Provider = "custom:" + c.CustomProviders[i].ID
+			c.Engine.BaseURL = ""
+			c.Engine.APIKey = ""
+			return true
+		}
+	}
+
+	name := baseURL
+	if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
+		name = "Personalizado (" + u.Host + ")"
+	}
+	now := time.Now().UnixMilli()
+	p := CustomProvider{
+		ID:              newProviderID(),
+		Name:            name,
+		BaseURL:         baseURL,
+		APIKey:          apiKey,
+		ReasoningEffort: strings.TrimSpace(c.Engine.ReasoningEffort),
+		CreatedAt:       now,
+	}
+	c.CustomProviders = append(c.CustomProviders, p)
+
+	// Aponta o engine para o novo registro e limpa os campos inline para que a
+	// chave não fique duplicada em dois lugares.
+	c.Engine.Provider = "custom:" + p.ID
+	c.Engine.BaseURL = ""
+	c.Engine.APIKey = ""
+	return true
+}
+
+// newProviderID gera um identificador curto e estável para provedor.
+func newProviderID() string {
+	return fmt.Sprintf("cp_%d", time.Now().UnixNano())
+}

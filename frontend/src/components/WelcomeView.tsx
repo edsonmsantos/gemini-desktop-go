@@ -1,6 +1,6 @@
 import React from 'react'
 import { PromptBar } from './PromptBar'
-import { Model, ModesInfo } from '../types'
+import { ContextUsage, Model, ModesInfo } from '../types'
 
 interface WelcomeViewProps {
   draftResetKey?: number
@@ -21,6 +21,14 @@ interface WelcomeViewProps {
   onLogin?: () => void
   loginPending?: boolean
   authError?: string | null
+  isNativeEngine?: boolean
+  planActive?: boolean
+  onTogglePlanMode?: () => void
+  contextUsage?: ContextUsage | null
+  onCompact?: () => Promise<void> | void
+  uiMode?: 'simple' | 'complete'
+  reasoningEffort?: string
+  onSelectReasoningEffort?: (effort: string) => void
 }
 
 export const WelcomeView: React.FC<WelcomeViewProps> = React.memo(({
@@ -41,7 +49,15 @@ export const WelcomeView: React.FC<WelcomeViewProps> = React.memo(({
   locked,
   onLogin,
   loginPending,
-  authError
+  authError,
+  isNativeEngine,
+  planActive,
+  onTogglePlanMode,
+  contextUsage,
+  onCompact,
+  uiMode,
+  reasoningEffort,
+  onSelectReasoningEffort
 }) => {
   return (
     <div
@@ -116,6 +132,14 @@ export const WelcomeView: React.FC<WelcomeViewProps> = React.memo(({
             onLogin={onLogin}
             loginPending={loginPending}
             authError={authError}
+            isNativeEngine={isNativeEngine}
+            planActive={planActive}
+            onTogglePlanMode={onTogglePlanMode}
+            contextUsage={contextUsage}
+            onCompact={onCompact}
+            uiMode={uiMode}
+            reasoningEffort={reasoningEffort}
+            onSelectReasoningEffort={onSelectReasoningEffort}
           />
         </div>
       </div>

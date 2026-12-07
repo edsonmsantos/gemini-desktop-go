@@ -102,3 +102,25 @@ func TestDetect_AgyWithoutDBusFallsBackSafely(t *testing.T) {
 		t.Fatalf("sem keyring disponível e sem oauth_creds.json não deveria bloquear: %+v", st)
 	}
 }
+
+func TestReadOAuthIDToken(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	dir := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "oauth_creds.json"), []byte(`{"access_token":"x","id_token":"tok.header.sig"}`), 0o600); err != nil {
+		t.Fatalf("creds: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "google_accounts.json"), []byte(`{"active":"cli@example.com"}`), 0o600); err != nil {
+		t.Fatalf("accounts: %v", err)
+	}
+
+	tok, email, ok := ReadOAuthIDToken()
+	if !ok || tok != "tok.header.sig" || email != "cli@example.com" {
+		t.Fatalf("ReadOAuthIDToken falhou: ok=%v tok=%q email=%q", ok, tok, email)
+	}
+}

@@ -1,0 +1,13 @@
+[Unit]
+Description=Gemini Desktop — sincronização periódica do consumo de tokens (15 min)
+Documentation=file:///home/stivetec-gemini/htdocs/gemini.stivetec.com/LLM_ACCOUNTS.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=gemini-llm-sync.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -5,10 +5,21 @@ declare(strict_types=1);
 require_once __DIR__ . '/../src/Db.php';
 require_once __DIR__ . '/../src/LicenseException.php';
 require_once __DIR__ . '/../src/License.php';
+require_once __DIR__ . '/../src/TelemetrySanitizer.php';
+require_once __DIR__ . '/../src/Telemetry.php';
+require_once __DIR__ . '/../src/OmniRouteClient.php';
+require_once __DIR__ . '/../src/LlmAccount.php';
+require_once __DIR__ . '/../src/LicenseResolver.php';
+require_once __DIR__ . '/../src/SkillPack.php';
 
 use GeminiUpdates\Db;
 use GeminiUpdates\License;
 use GeminiUpdates\LicenseException;
+use GeminiUpdates\LicenseResolver;
+use GeminiUpdates\LlmAccount;
+use GeminiUpdates\OmniRouteClient;
+use GeminiUpdates\SkillPack;
+use GeminiUpdates\Telemetry;
 
 // Headers padrão para JSON
 header('X-Content-Type-Options: nosniff');
@@ -276,7 +287,7 @@ if ($method === 'POST' && $uri === '/api/deactivate') {
     }
 }
 
-// 5. POST /api/license/verify {email, deviceId, deviceName?}
+// 5. POST /api/license/verify {email?, idToken?, activationCode?, deviceId, deviceName?}
 if ($method === 'POST' && $uri === '/api/license/verify') {
     // Rate limit simples por IP para proteger a consulta pública de licenças.
     if (!rateLimitAllowed($dataDir, 'license-verify', 30, 60)) {
@@ -286,23 +297,64 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
     $raw = file_get_contents('php://input');
     $payload = json_decode((string)$raw, true);
     $rawEmail = is_array($payload) ? trim((string)($payload['email'] ?? '')) : '';
-    if ($rawEmail === '') {
-        jsonResponse(['error' => 'Campo email é obrigatório'], 400);
-    }
-
+    $rawIdToken = is_array($payload) ? trim((string)($payload['idToken'] ?? $payload['id_token'] ?? '')) : '';
+    $rawActivationCode = is_array($payload) ? trim((string)($payload['activationCode'] ?? $payload['activation_code'] ?? '')) : '';
     $rawDeviceId = is_array($payload) ? trim((string)($payload['deviceId'] ?? '')) : '';
     $deviceName = is_array($payload) ? substr(trim((string)($payload['deviceName'] ?? '')), 0, 120) : '';
 
+    $requireIdToken = (bool)($config['require_id_token'] ?? true);
+    $licenseService = new License($config);
+    $sub = null;
+    $activationCode = null;
+
     try {
-        $email = License::normalizeEmail($rawEmail);
-        $deviceId = License::normalizeDeviceId($rawDeviceId);
+        if ($rawIdToken !== '') {
+            $verified = $licenseService->verifyGoogleIdToken($rawIdToken, $dataDir);
+            $sub = $verified['sub'];
+            $email = $verified['email'];
+            if ($rawEmail !== '' && License::normalizeEmail($rawEmail) !== $email) {
+                throw new LicenseException('invalid_token', 'E-mail informado não confere com a conta do token Google');
+            }
+        } elseif ($rawActivationCode !== '') {
+            if ($rawEmail === '') {
+                jsonResponse(['error' => 'Campo email é obrigatório com código de ativação'], 400);
+            }
+            $email = License::normalizeEmail($rawEmail);
+            $activationCode = License::normalizeActivationCode($rawActivationCode);
+        } elseif ($requireIdToken) {
+            throw new LicenseException('invalid_token', 'Informe o código de ativação ou entre com uma conta Google');
+        } else {
+            if ($rawEmail === '') {
+                jsonResponse(['error' => 'Campo email é obrigatório'], 400);
+            }
+            $email = License::normalizeEmail($rawEmail);
+        }
+
+        // Janela de compatibilidade: clientes anteriores ao controle de
+        // dispositivos não enviam deviceId. Por padrão é exigido; defina
+        // "require_device_id" => false no config para aceitar clientes antigos
+        // durante a migração (eles ficam licenciados, sem contagem de dispositivo).
+        $requireDeviceId = (bool)($config['require_device_id'] ?? true);
+        $deviceId = License::normalizeDeviceId($rawDeviceId, $requireDeviceId);
     } catch (LicenseException $e) {
         jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
     }
 
-    $license = $db->findLicense($email);
+    $license = $db->findLicense($email, $sub);
     if (!$license) {
+        if ($activationCode !== null) {
+            jsonResponse(['error' => 'E-mail ou código de ativação inválido', 'code' => 'invalid_activation_code'], 401);
+        }
         jsonResponse(['licensed' => false, 'reason' => 'not_licensed', 'email' => $email]);
+    }
+    if ($sub !== null && !empty($license['google_sub']) && (string)$license['google_sub'] !== $sub) {
+        jsonResponse(['licensed' => false, 'reason' => 'not_licensed', 'email' => $email]);
+    }
+    if ($activationCode !== null) {
+        $expectedCode = strtoupper(trim((string)($license['activation_code'] ?? '')));
+        if ($expectedCode === '' || !hash_equals($expectedCode, $activationCode)) {
+            jsonResponse(['error' => 'E-mail ou código de ativação inválido', 'code' => 'invalid_activation_code'], 401);
+        }
     }
 
     $evaluation = License::evaluate($license);
@@ -317,14 +369,19 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
     $clientVersion = substr(trim((string)($_SERVER['HTTP_X_GMD_VERSION'] ?? '')), 0, 40);
     $clientOS = substr(trim((string)($_SERVER['HTTP_X_GMD_OS'] ?? '')), 0, 20);
 
-    $deviceCheck = $db->registerOrCheckDevice(
-        (int)$license['id'],
-        (int)($license['max_devices'] ?? 3),
-        $deviceId,
-        $deviceName,
-        $clientOS,
-        $clientVersion
-    );
+    // Sem deviceId (cliente legado), não registra nem bloqueia por limite de
+    // dispositivos: o recibo é emitido sem deviceId e o cliente o aceita.
+    $deviceCheck = ['allowed' => true, 'devices_used' => 0, 'max_devices' => (int)($license['max_devices'] ?? 3)];
+    if ($deviceId !== '') {
+        $deviceCheck = $db->registerOrCheckDevice(
+            (int)$license['id'],
+            (int)($license['max_devices'] ?? 3),
+            $deviceId,
+            $deviceName,
+            $clientOS,
+            $clientVersion
+        );
+    }
     if (!$deviceCheck['allowed']) {
         jsonResponse([
             'licensed' => false,
@@ -335,7 +392,6 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
         ]);
     }
 
-    $licenseService = new License($config);
     try {
         $receipt = $licenseService->issueReceipt($license, $deviceId, (int)$deviceCheck['devices_used']);
     } catch (LicenseException $e) {
@@ -344,12 +400,221 @@ if ($method === 'POST' && $uri === '/api/license/verify') {
 
     $db->touchLicense(
         (int)$license['id'],
-        null,
+        $sub,
         $clientVersion,
         $clientOS
     );
 
+    $receipt['groups'] = array_map(
+        static fn (array $g): string => (string)$g['slug'],
+        $db->listLicenseGroups((int)$license['id'], true)
+    );
+
     jsonResponse($receipt);
+}
+
+// ------------------------------------------------------------------
+// Telemetria (heartbeat de dispositivos, eventos anonimizados e resumo)
+// ------------------------------------------------------------------
+$telemetryEnabled = (bool)($config['telemetry_enabled'] ?? true);
+
+// POST /api/telemetry/heartbeat
+if ($method === 'POST' && $uri === '/api/telemetry/heartbeat') {
+    if (!$telemetryEnabled) {
+        jsonResponse(['ok' => false, 'error' => 'telemetria desativada'], 404);
+    }
+    if (!rateLimitAllowed($dataDir, 'telemetry-hb', 240, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+    try {
+        $telemetry = new Telemetry($db, $config);
+        jsonResponse($telemetry->heartbeat($payload));
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+}
+
+// POST /api/telemetry/event
+if ($method === 'POST' && $uri === '/api/telemetry/event') {
+    if (!$telemetryEnabled) {
+        jsonResponse(['ok' => false, 'error' => 'telemetria desativada'], 404);
+    }
+    if (!rateLimitAllowed($dataDir, 'telemetry-ev', 300, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+    try {
+        $telemetry = new Telemetry($db, $config);
+        jsonResponse($telemetry->event($payload));
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+}
+
+// GET /api/telemetry/summary?days=30 — protegido pelo token administrativo.
+if ($method === 'GET' && $uri === '/api/telemetry/summary') {
+    requireAuth($token);
+    $days = (int)($_GET['days'] ?? 30);
+    if ($days < 1 || $days > 365) {
+        $days = 30;
+    }
+    $telemetry = new Telemetry($db, $config);
+    jsonResponse($telemetry->summary($days));
+}
+
+// ---------------------------------------------------------------- Tokens Stivetec
+//
+// O cliente autentica com a MESMA identidade da licença (id token Google,
+// código de ativação ou e-mail), recebe uma chave própria do gateway e passa a
+// falar direto com ele em /v1. Estas rotas só provisionam e informam consumo.
+
+// POST /api/llm/credentials — devolve baseURL + chave + plano + consumo.
+if ($method === 'POST' && $uri === '/api/llm/credentials') {
+    if (!rateLimitAllowed($dataDir, 'llm-credentials', 60, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+
+    try {
+        $license = LicenseResolver::requireLicensed($payload, $config, new License($config), $db, $dataDir);
+        $accounts = new LlmAccount($db, $config);
+        $credentials = $accounts->credentials((int)$license['id'], (string)($license['plan'] ?? 'free'));
+        jsonResponse($credentials);
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+}
+
+// POST /api/llm/usage — consumo do mês (tokens para o usuário, % do limite).
+if ($method === 'POST' && $uri === '/api/llm/usage') {
+    if (!rateLimitAllowed($dataDir, 'llm-usage', 120, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+
+    try {
+        $license = LicenseResolver::requireLicensed($payload, $config, new License($config), $db, $dataDir);
+        $accounts = new LlmAccount($db, $config);
+        jsonResponse($accounts->usageSummary((int)$license['id']));
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+}
+
+// GET /api/llm/summary?days=30 — visão administrativa agregada.
+if ($method === 'GET' && $uri === '/api/llm/summary') {
+    requireAuth($token);
+    $days = (int)($_GET['days'] ?? 30);
+    if ($days < 1 || $days > 365) {
+        $days = 30;
+    }
+    $accounts = new LlmAccount($db, $config);
+    jsonResponse([
+        'accounts' => $accounts->adminOverview(),
+        'totals' => $db->llmUsageTotals($days),
+        'gatewayHealthy' => (new OmniRouteClient($config))->health(),
+    ]);
+}
+
+// POST /api/llm/usage/report — o cliente informa tokens que ele mesmo metrificou.
+//
+// O gateway não expõe tokens por chave (`/api/usage/analytics` agrega todas e
+// ignora filtro; `/api/usage/logs` é texto sem chave). O desktop, porém, já
+// conta tokens com precisão no tokenmeter. Então o cliente reporta o DELTA do
+// que consumiu — gravamos como soma, e o custo continua vindo do gateway.
+if ($method === 'POST' && $uri === '/api/llm/usage/report') {
+    if (!rateLimitAllowed($dataDir, 'llm-usage-report', 240, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+
+    try {
+        $license = LicenseResolver::requireLicensed($payload, $config, new License($config), $db, $dataDir);
+        $accounts = new LlmAccount($db, $config);
+        $result = $accounts->recordClientUsage((int)$license['id'], [
+            'inputTokens' => (int)($payload['inputTokens'] ?? 0),
+            'cacheTokens' => (int)($payload['cacheTokens'] ?? 0),
+            'outputTokens' => (int)($payload['outputTokens'] ?? 0),
+            'requests' => (int)($payload['requests'] ?? 0),
+        ]);
+        jsonResponse($result);
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+}
+
+// ------------------------------------------------------------------
+// Pacotes de Skills por Grupo de Usuário
+// ------------------------------------------------------------------
+
+// POST /api/skills/manifest — retorna grupos ativos da licença e pacotes disponíveis.
+if ($method === 'POST' && $uri === '/api/skills/manifest') {
+    if (!rateLimitAllowed($dataDir, 'skills-manifest', 60, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+
+    try {
+        $license = LicenseResolver::requireLicensed($payload, $config, new License($config), $db, $dataDir);
+        $skillPacks = new SkillPack($db, $dataDir);
+        jsonResponse($skillPacks->manifestForLicense($license));
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
+}
+
+// POST /api/skills/download/{slug} — download autenticado do .zip de um pacote.
+if ($method === 'POST' && preg_match('#^/api/skills/download/([A-Za-z0-9-]+)$#', $uri, $sm)) {
+    if (!rateLimitAllowed($dataDir, 'skills-download', 60, 60)) {
+        jsonResponse(['error' => 'Muitas requisições; tente novamente em instantes'], 429);
+    }
+
+    $payload = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($payload)) {
+        jsonResponse(['error' => 'JSON inválido'], 400);
+    }
+
+    try {
+        $license = LicenseResolver::requireLicensed($payload, $config, new License($config), $db, $dataDir);
+        $skillPacks = new SkillPack($db, $dataDir);
+        $resolved = $skillPacks->authorizeDownload($license, $sm[1]);
+        $pack = $resolved['pack'];
+        $path = $resolved['path'];
+        $fileSize = filesize($path);
+
+        header('Content-Type: application/zip');
+        header('Content-Disposition: attachment; filename="' . basename((string)$pack['filename']) . '"');
+        header('Content-Length: ' . (string)$fileSize);
+        header('X-Checksum-Sha256: ' . (string)$pack['sha256']);
+        header('Cache-Control: private, max-age=300');
+        readfile($path);
+        exit;
+    } catch (LicenseException $e) {
+        jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
+    }
 }
 
 // Rota não encontrada

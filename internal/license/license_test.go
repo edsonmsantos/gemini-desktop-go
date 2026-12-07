@@ -52,6 +52,7 @@ func validReceipt(validUntil time.Time) Receipt {
 		Licensed:   true,
 		Email:      "fulano@example.com",
 		Plan:       "default",
+		DeviceID:   "device-test-0001",
 		ValidUntil: validUntil.UTC().Format(time.RFC3339),
 	}
 }
@@ -63,6 +64,8 @@ func newVerifier(t *testing.T, keys testKeys, baseURL, cachePath string, identit
 		PublicKeyBase64: keys.pubB64,
 		Identity:        identity,
 		CachePath:       cachePath,
+		DeviceID:        "device-test-0001",
+		DeviceName:      "test-pc",
 	})
 }
 
@@ -227,15 +230,28 @@ func TestExpiredGoogleTokenKeepsValidReceipt(t *testing.T) {
 	}
 }
 
-func TestUnconfiguredBaseURLDoesNotBlock(t *testing.T) {
+func TestUnconfiguredBaseURLBlocksByDefault(t *testing.T) {
 	keys := newTestKeys(t)
 	v := newVerifier(t, keys, "", filepath.Join(t.TempDir(), "l.json"), staticIdentity("a@b.com"))
 	state := v.Verify(context.Background())
-	if state.Determined {
-		t.Fatalf("sem backend configurado o estado deve ser indeterminado: %+v", state)
+	if !state.Determined {
+		t.Fatalf("sem backend configurado o padrão fail-closed deve ser determinado: %+v", state)
 	}
-	if state.Blocked() {
-		t.Fatal("estado indeterminado não deve bloquear")
+	if !state.Blocked() || state.Reason != ReasonNotConfigured {
+		t.Fatalf("sem backend configurado deveria bloquear com not_configured: %+v", state)
+	}
+
+	optOut := New(Options{
+		BaseURL:           "",
+		PublicKeyBase64:   keys.pubB64,
+		Identity:          staticIdentity("a@b.com"),
+		CachePath:         filepath.Join(t.TempDir(), "l2.json"),
+		DeviceID:          "device-test-0001",
+		AllowUnconfigured: true,
+	})
+	optState := optOut.Verify(context.Background())
+	if optState.Determined || optState.Blocked() {
+		t.Fatalf("com AllowUnconfigured=true não deveria bloquear: %+v", optState)
 	}
 }
 
@@ -339,5 +355,234 @@ func TestCacheFromOtherDeviceIsIgnored(t *testing.T) {
 	state := v.Verify(context.Background())
 	if state.Licensed {
 		t.Fatalf("cache copiado de outro dispositivo não deveria liberar: %+v", state)
+	}
+}
+
+// Compatibilidade de transição: recibo assinado SEM deviceId (emissão anterior
+// ao controle de dispositivos) continua liberando o acesso e é marcado como
+// legado. A assinatura Ed25519 permanece obrigatória.
+func TestVerifyAcceptsLegacyReceiptWithoutDevice(t *testing.T) {
+	keys := newTestKeys(t)
+	r := validReceipt(time.Now().Add(time.Hour))
+	r.DeviceID = ""
+	payload, signature := keys.receipt(t, r)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(verifyResponse{
+			Licensed:  true,
+			Payload:   payload,
+			Signature: signature,
+		})
+	}))
+	defer server.Close()
+
+	v := newVerifier(t, keys, server.URL, filepath.Join(t.TempDir(), "l.json"), staticIdentity("fulano@example.com"))
+	state := v.Verify(context.Background())
+	if !state.Licensed || state.Blocked() {
+		t.Fatalf("recibo legado sem deviceId deveria liberar: %+v", state)
+	}
+	if !state.Legacy {
+		t.Fatalf("recibo sem deviceId deveria ser marcado como legado: %+v", state)
+	}
+}
+
+func TestLegacyReceiptCacheIsAcceptedOfflineButRevalidates(t *testing.T) {
+	keys := newTestKeys(t)
+	cache := filepath.Join(t.TempDir(), "license.json")
+	legacy := validReceipt(time.Now().Add(48 * time.Hour))
+	legacy.DeviceID = ""
+	saveCache(cache, legacy)
+
+	// Sem identidade: o cache legado dentro da janela offline mantém o acesso.
+	v := New(Options{
+		BaseURL:         "http://127.0.0.1:1",
+		PublicKeyBase64: keys.pubB64,
+		Identity:        staticIdentity(""),
+		CachePath:       cache,
+		DeviceID:        "device-atual",
+	})
+	state := v.Verify(context.Background())
+	if !state.Licensed || state.Source != "cache" || !state.Legacy {
+		t.Fatalf("cache legado deveria liberar offline e ser sinalizado: %+v", state)
+	}
+
+	// Com identidade, o cache legado NÃO é servido direto: tenta revalidar.
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		var req verifyRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.DeviceID != "device-atual" {
+			t.Errorf("revalidação deveria enviar o deviceId, obteve %q", req.DeviceID)
+		}
+		_ = json.NewEncoder(w).Encode(verifyResponse{Licensed: false, Reason: ReasonNotLicensed})
+	}))
+	defer server.Close()
+	v2 := New(Options{
+		BaseURL:         server.URL,
+		PublicKeyBase64: keys.pubB64,
+		Identity:        staticIdentity("fulano@example.com"),
+		CachePath:       cache,
+		DeviceID:        "device-atual",
+	})
+	_ = v2.Verify(context.Background())
+	if !called {
+		t.Fatal("recibo legado deveria forçar revalidação online para vincular o dispositivo")
+	}
+}
+
+func TestVerifySendsIDTokenAndHandles401(t *testing.T) {
+	keys := newTestKeys(t)
+	var gotToken string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req verifyRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotToken = req.IDToken
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(verifyResponse{
+			Code:  ReasonInvalidToken,
+			Error: "token inválido",
+		})
+	}))
+	defer server.Close()
+
+	cache := filepath.Join(t.TempDir(), "license.json")
+	saveCache(cache, validReceipt(time.Now().Add(24*time.Hour)))
+
+	v := New(Options{
+		BaseURL:         server.URL,
+		PublicKeyBase64: keys.pubB64,
+		IdentityWithToken: func() (string, string, bool) {
+			return "fulano@example.com", "jwt.abc.xyz", true
+		},
+		CachePath: cache,
+		DeviceID:  "device-test-0001",
+	})
+	// Refresh deve enviar idToken e, diante de 401, limpar cache e bloquear.
+	state := v.Refresh(context.Background())
+	if gotToken != "jwt.abc.xyz" {
+		t.Fatalf("esperava idToken enviado no POST, obteve %q", gotToken)
+	}
+	if !state.Blocked() || state.Reason != ReasonInvalidToken {
+		t.Fatalf("esperava bloqueio com invalid_token após 401, obteve %+v", state)
+	}
+	if _, ok := loadCache(cache); ok {
+		t.Fatal("cache deveria ter sido removido após 401 invalid_token")
+	}
+}
+
+func TestRefreshPreservesCacheOnNetworkOrServerFailure(t *testing.T) {
+	keys := newTestKeys(t)
+	cache := filepath.Join(t.TempDir(), "license.json")
+	saveCache(cache, validReceipt(time.Now().Add(24*time.Hour)))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html>502 Bad Gateway</html>"))
+	}))
+	defer server.Close()
+
+	v := newVerifier(t, keys, server.URL, cache, staticIdentity("fulano@example.com"))
+	state := v.Refresh(context.Background())
+	if !state.Licensed || state.Source != "cache" {
+		t.Fatalf("Refresh com erro 502 HTML deveria preservar cache offline válido: %+v", state)
+	}
+	if !strings.Contains(state.Error, "502") {
+		t.Fatalf("esperava menção ao status 502 no erro, obteve %q", state.Error)
+	}
+}
+
+func TestHybridActivationCodeAndGoogleMismatch(t *testing.T) {
+	keys := newTestKeys(t)
+	r := validReceipt(time.Now().Add(24 * time.Hour))
+	r.Email = "cliente@example.com"
+	payload, signature := keys.receipt(t, r)
+
+	var gotEmail, gotCode, gotTok string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body verifyRequest
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		gotEmail = body.Email
+		gotCode = body.ActivationCode
+		gotTok = body.IDToken
+		_ = json.NewEncoder(w).Encode(verifyResponse{
+			Licensed:  true,
+			Payload:   payload,
+			Signature: signature,
+		})
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	// 1. Motor não-Google confia no e-mail digitado + envia activationCode.
+	vNonGoogle := New(Options{
+		BaseURL:           server.URL,
+		PublicKeyBase64:   keys.pubB64,
+		CachePath:         filepath.Join(dir, "lic1.json"),
+		CredentialsPath:   filepath.Join(dir, "creds1.json"),
+		DeviceID:          "device-test-0001",
+		IdentityWithToken: func() (string, string, bool) { return "outra@gmail.com", "tok.google", true },
+		IsGoogleAgent:     func() bool { return false },
+	})
+	if err := vNonGoogle.SetCredentials("Cliente@Example.com", "gmd-abcd-efgh-ijkl"); err != nil {
+		t.Fatalf("SetCredentials: %v", err)
+	}
+	st := vNonGoogle.Verify(context.Background())
+	if !st.Licensed || gotEmail != "cliente@example.com" || gotCode != "GMD-ABCD-EFGH-IJKL" || gotTok != "" {
+		t.Fatalf("falha no fluxo não-Google: st=%+v email=%q code=%q tok=%q", st, gotEmail, gotCode, gotTok)
+	}
+
+	// 2. Motor Google rejeita localmente quando o e-mail digitado difere da conta Google ativa.
+	vGoogle := New(Options{
+		BaseURL:           server.URL,
+		PublicKeyBase64:   keys.pubB64,
+		CachePath:         filepath.Join(dir, "lic2.json"),
+		CredentialsPath:   filepath.Join(dir, "creds2.json"),
+		DeviceID:          "device-test-0001",
+		IdentityWithToken: func() (string, string, bool) { return "outra@gmail.com", "tok.google", true },
+		IsGoogleAgent:     func() bool { return true },
+	})
+	_ = vGoogle.SetCredentials("cliente@example.com", "GMD-ABCD-EFGH-IJKL")
+	stMismatch := vGoogle.Verify(context.Background())
+	if stMismatch.Licensed || stMismatch.Reason != ReasonAccountMismatch {
+		t.Fatalf("esperava account_mismatch no motor Google, obteve %+v", stMismatch)
+	}
+}
+
+func TestVerifyNonEmailUsernameFallsBackToNoIdentity(t *testing.T) {
+	keys := newTestKeys(t)
+	dir := t.TempDir()
+
+	// Simula detecção de username sem @ (ex.: Command Code auth.json) sem idToken:
+	// não deve bater no servidor com e-mail inválido nem retornar offline.
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "E-mail inválido",
+			"code":  "invalid_email",
+		})
+	}))
+	defer server.Close()
+
+	v := New(Options{
+		BaseURL:           server.URL,
+		PublicKeyBase64:   keys.pubB64,
+		CachePath:         filepath.Join(dir, "lic.json"),
+		CredentialsPath:   filepath.Join(dir, "creds.json"),
+		DeviceID:          "device-test-0001",
+		IdentityWithToken: func() (string, string, bool) { return "edsonlucianomsqhoe", "", true },
+	})
+
+	st := v.Verify(context.Background())
+	if called {
+		t.Fatal("não deveria consultar o servidor com username sem @")
+	}
+	if st.Reason != ReasonNoIdentity {
+		t.Fatalf("esperava reason=%q para habilitar formulário de ativação, obteve %+v", ReasonNoIdentity, st)
+	}
+	if st.Email != "" {
+		t.Fatalf("não deveria preencher Email com username sem @, obteve %q", st.Email)
 	}
 }

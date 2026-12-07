@@ -69,6 +69,12 @@ function friendlyError(raw: string): { title: string; hint?: string } {
       hint: 'Clique em Tentar novamente para reenviar sua mensagem.'
     }
   }
+  if (m.includes('servidor mcp') || m.includes('demorou demais para inicializar')) {
+    return {
+      title: 'O agente não conseguiu iniciar a sessão a tempo.',
+      hint: 'Um servidor MCP está travado durante a inicialização. Desative MCPs lentos nas Configurações e tente novamente.'
+    }
+  }
   if (m.includes('timeout') || m.includes('context deadline') || m.includes('tempo expirou')) {
     return {
       title: 'A resposta demorou demais e o tempo expirou.',

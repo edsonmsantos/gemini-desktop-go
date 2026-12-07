@@ -156,6 +156,38 @@ O script:
 
 ---
 
+### 📊 Telemetria de saúde dos clientes
+
+Para responder "está tudo ok e qual a versão de cada PC?" sem acesso manual, o app envia
+**heartbeats** e **eventos de erro anonimizados** ao servidor de licenças.
+
+**No cliente** (`internal/telemetry`):
+- Heartbeat no boot (após 45s) e a cada 6h: versão, SO/arch, motor, provedor e uso agregado.
+- Eventos de erro com **anonimização antes do envio**: caminhos → `<path>`, e-mails →
+  `[EMAIL]`, tokens/chaves → `[REDACTED]`, corte em 500 caracteres. Nunca envia prompt,
+  conteúdo de conversa ou caminho absoluto.
+- Fila local limitada (100 eventos) para falhas de rede; reenvia no heartbeat seguinte.
+- **Opt-out** em Configurações → Diagnóstico anônimo (`"telemetry": false` no `config.json`).
+
+**No servidor** (`updates-backend`):
+- Tabelas SQLite: `telemetry_devices`, `telemetry_events` (por fingerprint) e
+  `telemetry_usage_daily`.
+- `POST /api/telemetry/heartbeat` e `POST /api/telemetry/event` (públicos, com rate limit).
+- `GET /api/telemetry/summary?days=30` — protegido por `X-Update-Token`.
+- Painel `/admin/telemetry`: cartões de saúde, **adoção de versões**, dispositivos
+  desatualizados, erros mais frequentes e totais de uso.
+
+O banco fica em `data/` (fora de `public/`), bloqueado no Nginx por
+`location ~ ^/(data|src|config)`, com WAL e `busy_timeout` — não é acessível por HTTP.
+
+```bash
+# Resumo via CLI
+curl -s -H "X-Update-Token: $UPDATE_TOKEN" \
+  "https://gemini.stivetec.com/api/telemetry/summary?days=7" | jq
+```
+
+---
+
 ## 🤖 Guia de Instalação e Operação para Agentes LLM
 
 Se você é um **agente de IA autônomo** (Antigravity CLI, Claude Code, Cursor, OpenCode, AutoGPT ou orquestrador MCP/ACP) encarregado de instalar, configurar ou operar o GeminiDesktop-Go, siga estas diretrizes:
@@ -355,7 +387,8 @@ Para usar o Gemini CLI oficial:
      | `POST` | `/api/attachments` | Salva anexo enviado em base64 (print colado/drag & drop) e retorna o caminho |
      | `POST` | `/api/export/pdf` | Exporta uma resposta markdown como PDF em `~/Downloads/Gemini Desktop/` |
      | `POST` | `/api/open-url` | Abre URL externa exclusivamente http/https no navegador padrão |
-     | `POST` | `/api/artifacts/open` | Abre arquivo de artefato ou anexo no app padrão (com validação estrita de allowlist e symlinks) |
+     | `POST` | `/api/artifacts/open` | Abre um arquivo local no app padrão (qualquer caminho existente; bloqueia extensões executáveis/instaláveis) |
+     | `POST` | `/api/artifacts/reveal` | Abre no gerenciador de arquivos a pasta de um arquivo ou um diretório (qualquer caminho local) |
      | `POST` | `/api/files/content` | Retorna o conteúdo de arquivo permitido dentro da allowlist do workspace |
      | `GET` | `/api/conversations/{id}/artifacts` | Lista arquivos criados/modificados no workspace desde a criação da conversa |
      | `POST` | `/api/conversations/{id}/resume` | Retoma sessão anterior via `session/load` do ACP |

@@ -36,18 +36,17 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ plan, isStreaming }) => {
   return (
     <div
       style={{
-        position: 'sticky',
-        top: 0,
-        zIndex: 20,
+        flex: '1 1 0%',
+        minWidth: 0,
         width: '100%',
         maxWidth: 840,
-        margin: '0 auto 12px auto',
+        margin: 0,
         borderRadius: 12,
         backgroundColor: 'var(--bg-card)',
         border: '1px solid var(--border-card)',
         boxShadow: 'var(--shadow-prompt)',
         overflow: 'hidden',
-        backdropFilter: 'blur(8px)'
+        flexShrink: 0
       }}
     >
       {/* Header "Tarefas x/y" + chevron */}

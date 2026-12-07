@@ -125,6 +125,7 @@ func main() {
 	srv := server.NewServerV2(client, defaultCWD, nil, st)
 	srv.SetTempWorkspacesDir(cfg.GetTempWorkspacesDir())
 	srv.SetNotificationsEnabled(cfg.NotificationsEnabled())
+	srv.SetNativeDynamicMCP(cfg.NativeDynamicMCPEnabled())
 	srv.SetTurnTimeout(cfg.TurnTimeout())
 	srv.SetAgentBinary(agentCmd)
 	srv.SetPort(port)
@@ -147,16 +148,21 @@ func main() {
 	srv.SetDeveloperMode(cfg.IsDeveloperMode())
 	srv.SetUpdateChannel(cfg.GetUpdateChannel())
 	srv.SetDefaultExecutionMode(cfg.GetDefaultExecutionMode())
+	srv.ConfigureEngine(cfg)
 
 	var licenseVerifier *license.Verifier
 	if cfg.LicenseRequired() {
 		licenseVerifier = license.New(license.Options{
-			BaseURL:  cfg.GetLicenseBaseURL(),
-			Identity: license.IdentityForBinary(cfg.Agent.Command),
+			BaseURL:           cfg.GetLicenseBaseURL(),
+			IdentityWithToken: license.IdentityWithTokenForBinary(cfg.Agent.Command),
+			IsGoogleAgent:     srv.IsGoogleEngine,
 		})
 		srv.SetLicenseVerifier(licenseVerifier)
 	}
+	// Telemetria de saúde (heartbeat + erros anonimizados); opt-out em Configurações.
+	srv.StartTelemetry(cfg, licenseVerifier)
 	srv.EnsureBrowserBridgeMCP()
+	srv.SyncSharedMCP(context.Background())
 
 	stopBridge, err := bridge.StartInProcess(cfg)
 	if err != nil {
@@ -184,12 +190,25 @@ func main() {
 
 	if licenseVerifier != nil {
 		go func() {
-			time.Sleep(2 * time.Second)
 			verifyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
 			state := licenseVerifier.Verify(verifyCtx)
+			cancel()
 			if state.Blocked() {
 				log.Printf("[license] acesso bloqueado: %s (%s)", state.Reason, state.Email)
+			}
+
+			ticker := time.NewTicker(4 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sigCh:
+					return
+				case <-ticker.C:
+					rCtx, rCancel := context.WithTimeout(context.Background(), 15*time.Second)
+					rState := licenseVerifier.Refresh(rCtx)
+					rCancel()
+					srv.BroadcastLicenseStatus(rState)
+				}
 			}
 		}()
 	}

@@ -84,7 +84,7 @@ func TestRequireLicensedAllowsIndetermined(t *testing.T) {
 	}
 }
 
-func TestRequireLicensedBypassedInDeveloperMode(t *testing.T) {
+func TestRequireLicensedStillBlocksInDeveloperMode(t *testing.T) {
 	srv := newLicenseTestServer(t, license.State{
 		Determined: true,
 		Licensed:   false,
@@ -93,8 +93,31 @@ func TestRequireLicensedBypassedInDeveloperMode(t *testing.T) {
 	srv.SetDeveloperMode(true)
 
 	rec := httptest.NewRecorder()
-	if !srv.requireLicensed(rec) {
-		t.Fatal("modo desenvolvedor deveria liberar o uso")
+	if srv.requireLicensed(rec) {
+		t.Fatal("modo desenvolvedor não deve liberar uso sem licença")
+	}
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("esperava 412, obteve %d", rec.Code)
+	}
+}
+
+func TestHandleLicenseResolvesWhenNotYetDetermined(t *testing.T) {
+	srv := NewServerV2(nil, t.TempDir(), nil, nil)
+	v := license.New(license.Options{
+		BaseURL:  "",
+		DeviceID: "device-srv-test",
+	})
+	srv.SetLicenseVerifier(v)
+
+	rec := httptest.NewRecorder()
+	srv.handleLicense(rec, httptest.NewRequest(http.MethodGet, "/api/license", nil))
+
+	var state license.State
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
+		t.Fatalf("JSON inválido: %v", err)
+	}
+	if !state.Determined || !state.Blocked() {
+		t.Fatalf("esperava resolução imediata e fail-closed, obteve %+v", state)
 	}
 }
 

@@ -12,7 +12,9 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"runtime"
 	"strings"
@@ -31,13 +33,17 @@ const notConfiguredKey = "PLACEHOLDER_NAO_CONFIGURADA"
 
 // Motivos devolvidos à UI quando o acesso não é permitido.
 const (
-	ReasonNotLicensed        = "not_licensed"
-	ReasonSuspended          = "suspended"
-	ReasonExpired            = "expired"
-	ReasonDeviceLimitReached = "device_limit_reached"
-	ReasonNoIdentity         = "no_identity"
-	ReasonOffline            = "offline"
-	ReasonNotConfigured      = "not_configured"
+	ReasonNotLicensed           = "not_licensed"
+	ReasonSuspended             = "suspended"
+	ReasonExpired               = "expired"
+	ReasonDeviceLimitReached    = "device_limit_reached"
+	ReasonNoIdentity            = "no_identity"
+	ReasonInvalidToken          = "invalid_token"
+	ReasonExpiredToken          = "expired_token"
+	ReasonInvalidActivationCode = "invalid_activation_code"
+	ReasonAccountMismatch       = "account_mismatch"
+	ReasonOffline               = "offline"
+	ReasonNotConfigured         = "not_configured"
 )
 
 // State é o estado de licença exposto à UI.
@@ -54,9 +60,12 @@ type State struct {
 	DevicesUsed int    `json:"devicesUsed,omitempty"`
 	DeviceName  string `json:"deviceName,omitempty"`
 	// ValidUntil é até quando o recibo em cache dispensa validação online.
-	ValidUntil string    `json:"validUntil,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	CheckedAt  time.Time `json:"checkedAt"`
+	ValidUntil string `json:"validUntil,omitempty"`
+	Source     string `json:"source,omitempty"`
+	// Legacy indica licença emitida antes do controle de dispositivos. O acesso
+	// continua liberado; o próximo refresh vincula o dispositivo atual.
+	Legacy    bool      `json:"legacy,omitempty"`
+	CheckedAt time.Time `json:"checkedAt"`
 	// Error descreve falhas técnicas (rede, servidor indisponível).
 	Error string `json:"error,omitempty"`
 }
@@ -76,8 +85,18 @@ type Options struct {
 	PublicKeyBase64 string
 	// Identity lê o e-mail do agente. Nil usa a detecção padrão do sistema.
 	Identity Identity
+	// IdentityWithToken lê o e-mail e o ID token do Google do agente.
+	// Quando definido, tem precedência sobre Identity.
+	IdentityWithToken IdentityToken
+	// AllowUnconfigured permite modo fail-open apenas quando explicitamente
+	// optado (testes/builds sem backend). O padrão (false) é fail-closed.
+	AllowUnconfigured bool
 	// CachePath é o arquivo onde o recibo é persistido. Vazio usa o padrão.
 	CachePath string
+	// CredentialsPath é o arquivo onde e-mail/código digitados são salvos.
+	CredentialsPath string
+	// IsGoogleAgent indica se o agente ativo usa conta Google (agy/gemini).
+	IsGoogleAgent func() bool
 	// Now permite substituir o relógio em testes.
 	Now func() time.Time
 	// HTTPClient permite substituir o cliente em testes.
@@ -91,8 +110,9 @@ type Options struct {
 type Verifier struct {
 	opts Options
 
-	mu   sync.RWMutex
-	last State
+	verifyMu sync.Mutex
+	mu       sync.RWMutex
+	last     State
 }
 
 // New cria um verificador.
@@ -103,8 +123,16 @@ func New(opts Options) *Verifier {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 8 * time.Second}
 	}
-	if opts.Identity == nil {
-		opts.Identity = DefaultIdentity
+	if opts.IdentityWithToken == nil {
+		if opts.Identity != nil {
+			fn := opts.Identity
+			opts.IdentityWithToken = func() (string, string, bool) {
+				email, ok := fn()
+				return email, "", ok
+			}
+		} else {
+			opts.IdentityWithToken = DefaultIdentityWithToken
+		}
 	}
 	if strings.TrimSpace(opts.PublicKeyBase64) == "" {
 		opts.PublicKeyBase64 = strings.TrimSpace(embeddedPublicKey)
@@ -137,30 +165,147 @@ func (v *Verifier) store(state State) State {
 	return state
 }
 
+// SetCredentials salva o e-mail e o código de ativação informados pelo usuário
+// e limpa o cache local para forçar nova validação na nuvem.
+func (v *Verifier) SetCredentials(email, activationCode string) error {
+	v.verifyMu.Lock()
+	defer v.verifyMu.Unlock()
+	email = strings.ToLower(strings.TrimSpace(email))
+	activationCode = strings.ToUpper(strings.TrimSpace(activationCode))
+	if email == "" && activationCode == "" {
+		clearCredentials(v.resolvedCredentialsPath())
+	} else if err := saveCredentials(v.resolvedCredentialsPath(), Credentials{
+		Email:          email,
+		ActivationCode: activationCode,
+	}); err != nil {
+		return err
+	}
+	clearCache(v.resolvedCachePath())
+	return nil
+}
+
+// SavedEmail retorna o e-mail salvo pelo usuário, se houver.
+func (v *Verifier) SavedEmail() string {
+	creds, ok := loadCredentials(v.resolvedCredentialsPath())
+	if !ok {
+		return ""
+	}
+	return creds.Email
+}
+
+// AuthPayload devolve a identidade atual (Google ou código de ativação) e o
+// deviceId para autenticar chamadas autenticadas de licença no backend.
+func (v *Verifier) AuthPayload() (email, idToken, activationCode, deviceID string, ok bool) {
+	if v == nil {
+		return "", "", "", "", false
+	}
+	deviceID = v.opts.DeviceID
+	saved, hasSaved := loadCredentials(v.resolvedCredentialsPath())
+	if hasSaved {
+		activationCode = saved.ActivationCode
+	}
+	if v.opts.IdentityWithToken != nil {
+		em, tok, idOK := v.opts.IdentityWithToken()
+		if idOK {
+			email = strings.ToLower(strings.TrimSpace(em))
+			idToken = strings.TrimSpace(tok)
+		}
+	}
+	if email == "" && hasSaved {
+		email = saved.Email
+	}
+	if email == "" && idToken == "" && activationCode == "" {
+		return "", "", "", deviceID, false
+	}
+	return email, idToken, activationCode, deviceID, true
+}
+
 // Verify consulta o servidor e devolve o estado atual.
 //
 // Ordem: recibo em cache válido -> validação online. Quando a rede falha e há
 // recibo dentro da janela offline, o cache prevalece.
 func (v *Verifier) Verify(ctx context.Context) State {
+	return v.verify(ctx, false)
+}
+
+func (v *Verifier) verify(ctx context.Context, bypassCache bool) State {
+	v.verifyMu.Lock()
+	defer v.verifyMu.Unlock()
+
 	now := v.opts.Now()
 
 	if strings.TrimSpace(v.opts.BaseURL) == "" {
-		return v.store(State{Determined: false, Reason: ReasonNotConfigured})
+		return v.store(State{
+			Determined: !v.opts.AllowUnconfigured,
+			Reason:     ReasonNotConfigured,
+			Error:      "servidor de licenças não configurado",
+		})
 	}
 	if _, err := v.publicKey(); err != nil {
-		return v.store(State{Determined: false, Reason: ReasonNotConfigured, Error: err.Error()})
+		return v.store(State{
+			Determined: !v.opts.AllowUnconfigured,
+			Reason:     ReasonNotConfigured,
+			Error:      err.Error(),
+		})
 	}
 
 	cachePath := v.resolvedCachePath()
 	cached, hasCache := loadCache(cachePath)
 	cacheUsable := hasCache && cacheValid(cached, now) && cacheMatchesDevice(cached, v.opts.DeviceID)
 
-	email, ok := v.opts.Identity()
-	email = strings.ToLower(strings.TrimSpace(email))
-	if !ok || email == "" {
+	savedCreds, hasSavedCreds := loadCredentials(v.resolvedCredentialsPath())
+	typedEmail := ""
+	activationCode := ""
+	if hasSavedCreds {
+		typedEmail = savedCreds.Email
+		activationCode = savedCreds.ActivationCode
+	}
+
+	googleEmail, idToken, googleOK := v.opts.IdentityWithToken()
+	googleEmail = strings.ToLower(strings.TrimSpace(googleEmail))
+	idToken = strings.TrimSpace(idToken)
+
+	isGoogleAgent := v.opts.IsGoogleAgent != nil && v.opts.IsGoogleAgent()
+	if isGoogleAgent && googleOK && googleEmail != "" && typedEmail != "" && typedEmail != googleEmail {
+		clearCache(cachePath)
+		return v.store(State{
+			Determined: true,
+			Licensed:   false,
+			Reason:     ReasonAccountMismatch,
+			Email:      typedEmail,
+			DeviceName: v.opts.DeviceName,
+			Source:     "identity",
+			Error:      fmt.Sprintf("O e-mail informado (%s) não confere com a conta Google ativa no Gemini (%s).", typedEmail, googleEmail),
+		})
+	}
+
+	var email string
+	if typedEmail != "" {
+		email = typedEmail
+		if !(googleOK && googleEmail == typedEmail && idToken != "") {
+			idToken = ""
+		}
+	} else if googleOK && googleEmail != "" {
+		if strings.Contains(googleEmail, "@") {
+			email = googleEmail
+		}
+	}
+
+	if email != "" && !strings.Contains(email, "@") && idToken == "" {
+		clearCache(cachePath)
+		return v.store(State{
+			Determined: true,
+			Reason:     ReasonNoIdentity,
+			DeviceName: v.opts.DeviceName,
+			Source:     "identity",
+			Error:      "Informe um e-mail válido e seu código de ativação.",
+		})
+	}
+
+	if email == "" && idToken == "" {
 		// Sem conta identificada: se o recibo assinado deste dispositivo ainda
 		// cobre a janela offline, mantém o acesso.
-		if cacheUsable {
+		if !bypassCache && cacheUsable {
 			return v.store(v.cachedState(cached, ""))
 		}
 		return v.store(State{
@@ -172,13 +317,37 @@ func (v *Verifier) Verify(ctx context.Context) State {
 		})
 	}
 
-	if cacheUsable && cached.Email == email {
+	// Recibos legados (sem deviceId) não são servidos indefinidamente pelo cache:
+	// forçam uma revalidação para vincular este dispositivo. Se a rede falhar, o
+	// bloco de erro abaixo mantém o acesso pela janela offline.
+	if !bypassCache && cacheUsable && email != "" && cached.Email == email && !isLegacyReceipt(cached) {
 		return v.store(v.cachedState(cached, ""))
 	}
 
-	response, err := v.requestVerification(ctx, email)
+	response, err := v.requestVerification(ctx, email, idToken, activationCode)
 	if err != nil {
-		if cacheUsable {
+		var httpErr *verifyHTTPError
+		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusUnauthorized ||
+			httpErr.Code == ReasonInvalidToken ||
+			httpErr.Code == ReasonExpiredToken ||
+			httpErr.Code == ReasonInvalidActivationCode ||
+			httpErr.Code == "invalid_email") {
+			clearCache(cachePath)
+			reason := httpErr.Code
+			if reason == "invalid_email" {
+				reason = ReasonNoIdentity
+			} else if reason == "" {
+				reason = ReasonInvalidToken
+			}
+			return v.store(State{
+				Determined: true,
+				Reason:     reason,
+				Email:      email,
+				DeviceName: v.opts.DeviceName,
+				Error:      httpErr.Message,
+			})
+		}
+		if cacheUsable && (email == "" || cached.Email == email) {
 			return v.store(v.cachedState(cached, err.Error()))
 		}
 		return v.store(State{
@@ -192,10 +361,14 @@ func (v *Verifier) Verify(ctx context.Context) State {
 
 	if !response.Licensed {
 		clearCache(cachePath)
+		respEmail := email
+		if strings.TrimSpace(response.Email) != "" {
+			respEmail = strings.ToLower(strings.TrimSpace(response.Email))
+		}
 		return v.store(State{
 			Determined:  true,
 			Reason:      response.Reason,
-			Email:       email,
+			Email:       respEmail,
 			MaxDevices:  response.MaxDevices,
 			DevicesUsed: response.DevicesUsed,
 			DeviceName:  v.opts.DeviceName,
@@ -225,11 +398,17 @@ func (v *Verifier) Verify(ctx context.Context) State {
 		DeviceName:  v.opts.DeviceName,
 		ValidUntil:  receipt.ValidUntil,
 		Source:      "online",
+		Legacy:      receipt.Legacy,
 	})
 }
 
+// cacheMatchesDevice aceita recibo vinculado a este dispositivo OU recibo legado
+// (sem deviceId), emitido antes do controle de dispositivos.
 func cacheMatchesDevice(receipt Receipt, deviceID string) bool {
-	return receipt.DeviceID == "" || deviceID == "" || receipt.DeviceID == deviceID
+	if isLegacyReceipt(receipt) {
+		return true
+	}
+	return strings.TrimSpace(deviceID) != "" && receipt.DeviceID == deviceID
 }
 
 func (v *Verifier) cachedState(cached Receipt, errMsg string) State {
@@ -244,14 +423,16 @@ func (v *Verifier) cachedState(cached Receipt, errMsg string) State {
 		DeviceName:  v.opts.DeviceName,
 		ValidUntil:  cached.ValidUntil,
 		Source:      "cache",
+		Legacy:      isLegacyReceipt(cached),
 		Error:       errMsg,
 	}
 }
 
-// Refresh força a revalidação online, ignorando o cache.
+// Refresh força a revalidação online sem apagar o recibo de cache antes da
+// resposta do servidor (preserva o fallback offline em caso de queda de rede,
+// mas remove o cache imediatamente se o servidor revogar ou rejeitar o token).
 func (v *Verifier) Refresh(ctx context.Context) State {
-	clearCache(v.resolvedCachePath())
-	return v.Verify(ctx)
+	return v.verify(ctx, true)
 }
 
 func (v *Verifier) publicKey() ([]byte, error) {
@@ -268,9 +449,21 @@ func (v *Verifier) publicKey() ([]byte, error) {
 
 // verifyRequest/verifyResponse espelham o contrato de /api/license/verify.
 type verifyRequest struct {
-	Email      string `json:"email"`
-	DeviceID   string `json:"deviceId"`
-	DeviceName string `json:"deviceName,omitempty"`
+	Email          string `json:"email,omitempty"`
+	IDToken        string `json:"idToken,omitempty"`
+	ActivationCode string `json:"activationCode,omitempty"`
+	DeviceID       string `json:"deviceId"`
+	DeviceName     string `json:"deviceName,omitempty"`
+}
+
+type verifyHTTPError struct {
+	StatusCode int
+	Code       string
+	Message    string
+}
+
+func (e *verifyHTTPError) Error() string {
+	return e.Message
 }
 
 type verifyResponse struct {
@@ -285,13 +478,15 @@ type verifyResponse struct {
 	Code        string `json:"code,omitempty"`
 }
 
-func (v *Verifier) requestVerification(ctx context.Context, email string) (verifyResponse, error) {
+func (v *Verifier) requestVerification(ctx context.Context, email, idToken, activationCode string) (verifyResponse, error) {
 	endpoint := strings.TrimRight(v.opts.BaseURL, "/") + "/api/license/verify"
 
 	body, err := json.Marshal(verifyRequest{
-		Email:      email,
-		DeviceID:   v.opts.DeviceID,
-		DeviceName: v.opts.DeviceName,
+		Email:          email,
+		IDToken:        idToken,
+		ActivationCode: activationCode,
+		DeviceID:       v.opts.DeviceID,
+		DeviceName:     v.opts.DeviceName,
 	})
 	if err != nil {
 		return verifyResponse{}, err
@@ -311,17 +506,33 @@ func (v *Verifier) requestVerification(ctx context.Context, email string) (verif
 	}
 	defer resp.Body.Close()
 
-	var parsed verifyResponse
-	if decodeErr := json.NewDecoder(resp.Body).Decode(&parsed); decodeErr != nil {
-		return verifyResponse{}, fmt.Errorf("resposta inválida do servidor de licenças: %w", decodeErr)
+	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return verifyResponse{}, fmt.Errorf("falha ao ler resposta do servidor de licenças: %w", readErr)
 	}
 
+	var parsed verifyResponse
+	decodeErr := json.Unmarshal(rawBody, &parsed)
+
 	if resp.StatusCode != http.StatusOK {
-		msg := parsed.Error
+		msg := ""
+		code := ""
+		if decodeErr == nil {
+			msg = strings.TrimSpace(parsed.Error)
+			code = strings.TrimSpace(parsed.Code)
+		}
 		if msg == "" {
 			msg = fmt.Sprintf("servidor respondeu %d", resp.StatusCode)
 		}
-		return verifyResponse{}, fmt.Errorf("%s", msg)
+		return verifyResponse{}, &verifyHTTPError{
+			StatusCode: resp.StatusCode,
+			Code:       code,
+			Message:    msg,
+		}
+	}
+
+	if decodeErr != nil {
+		return verifyResponse{}, fmt.Errorf("resposta inválida do servidor de licenças: %w", decodeErr)
 	}
 
 	return parsed, nil

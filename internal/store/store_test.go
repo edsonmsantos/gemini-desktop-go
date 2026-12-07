@@ -398,7 +398,7 @@ func TestStore_MigrationRemovesLegacyPermissionMessages(t *testing.T) {
 		t.Fatalf("reabrir store: %v", err)
 	}
 	defer st2.Close()
-	if _, err := st2.db.Exec(`DELETE FROM schema_version WHERE version = 3;`); err != nil {
+	if _, err := st2.db.Exec(`DELETE FROM schema_version WHERE version >= 3;`); err != nil {
 		t.Fatalf("reset version: %v", err)
 	}
 	if _, err := st2.db.Exec(`INSERT INTO messages (conversation_id, seq, role, content, meta, created_at) VALUES ('c1', 99, 'permission', 'x', '{}', 9);`); err != nil {

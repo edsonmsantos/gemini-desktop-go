@@ -116,15 +116,36 @@ func TestHandleRevealArtifact(t *testing.T) {
 		t.Fatalf("esperava 400 para body inválido, obteve %d", resp.StatusCode)
 	}
 
-	// 2. Path fora da allowlist -> 403
-	bodyOutside, _ := json.Marshal(map[string]string{"path": "/etc/passwd"})
+	// 2. Path de arquivo fora dos diretórios de trabalho -> 200 e abre a pasta pai
+	//    (reveal aceita qualquer diretório local; não há execução de arquivos)
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "ncdu_root.json")
+	if err := os.WriteFile(outsideFile, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bodyOutside, _ := json.Marshal(map[string]string{"path": outsideFile})
 	resp, err = ts.Client().Post(ts.URL+"/api/artifacts/reveal", "application/json", bytes.NewReader(bodyOutside))
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("esperava 403 para path fora da allowlist, obteve %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200 para path fora dos workspaces, obteve %d", resp.StatusCode)
+	}
+	realOutsideDir, _ := filepath.EvalSymlinks(outsideDir)
+	if openedPath != realOutsideDir {
+		t.Fatalf("esperava opener ter recebido %s, obteve %s", realOutsideDir, openedPath)
+	}
+
+	// 2b. Caminho inexistente -> 404
+	bodyMissing, _ := json.Marshal(map[string]string{"path": filepath.Join(outsideDir, "nao-existe", "x.txt")})
+	resp, err = ts.Client().Post(ts.URL+"/api/artifacts/reveal", "application/json", bytes.NewReader(bodyMissing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("esperava 404 para caminho inexistente, obteve %d", resp.StatusCode)
 	}
 
 	// 3. Path de arquivo válido -> 200 e abre a pasta pai

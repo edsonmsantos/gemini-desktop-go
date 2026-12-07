@@ -88,6 +88,8 @@ type configResponse struct {
 	Agent                string `json:"agent"`
 	AutoUpdateCheck      bool   `json:"autoUpdateCheck"`
 	DefaultExecutionMode string `json:"defaultExecutionMode"`
+	NativeDynamicMCP     bool   `json:"nativeDynamicMCP"`
+	Telemetry            bool   `json:"telemetry"`
 }
 
 type updateConfigRequest struct {
@@ -95,6 +97,8 @@ type updateConfigRequest struct {
 	UpdateChannel        *string `json:"updateChannel,omitempty"`
 	AutoUpdateCheck      *bool   `json:"autoUpdateCheck,omitempty"`
 	DefaultExecutionMode *string `json:"defaultExecutionMode,omitempty"`
+	NativeDynamicMCP     *bool   `json:"nativeDynamicMCP,omitempty"`
+	Telemetry            *bool   `json:"telemetry,omitempty"`
 }
 
 // GET /api/config — retorna a configuração em tempo de execução
@@ -112,6 +116,8 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		Agent:                s.agentBinary,
 		AutoUpdateCheck:      true,
 		DefaultExecutionMode: s.GetDefaultExecutionMode(),
+		NativeDynamicMCP:     s.NativeDynamicMCPEnabled(),
+		Telemetry:            s.telemetryEnabledSetting(),
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -160,6 +166,13 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AutoUpdateCheck != nil {
 		cfg.AutoUpdateCheck = req.AutoUpdateCheck
+	}
+	if req.NativeDynamicMCP != nil {
+		cfg.NativeDynamicMCP = req.NativeDynamicMCP
+		s.SetNativeDynamicMCP(*req.NativeDynamicMCP)
+	}
+	if req.Telemetry != nil {
+		cfg.Telemetry = req.Telemetry
 	}
 	if req.DefaultExecutionMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.DefaultExecutionMode))

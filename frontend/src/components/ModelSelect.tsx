@@ -16,7 +16,18 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
   disabled
 }) => {
   const [isOpen, setIsOpen] = useState(false)
+  const [maxHeight, setMaxHeight] = useState<number>(320)
   const containerRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  // O menu abre para cima: limita a altura ao espaço realmente disponível
+  // acima do botão para nunca ultrapassar a borda superior da janela.
+  const measureMaxHeight = () => {
+    if (!buttonRef.current) return
+    const available = buttonRef.current.getBoundingClientRect().top - 16
+    setMaxHeight(Math.max(160, Math.min(available, window.innerHeight * 0.7)))
+  }
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -28,12 +39,31 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick)
   }, [])
 
+  useEffect(() => {
+    if (!isOpen) return
+    measureMaxHeight()
+    const handleResize = () => measureMaxHeight()
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [isOpen])
+
+  // Centraliza o modelo selecionado na lista ao abrir.
+  useEffect(() => {
+    if (!isOpen || !listRef.current) return
+    const selected = listRef.current.querySelector<HTMLElement>('[data-selected="true"]')
+    if (selected) {
+      listRef.current.scrollTop =
+        selected.offsetTop - listRef.current.clientHeight / 2 + selected.offsetHeight / 2
+    }
+  }, [isOpen, selectedModelId])
+
   const currentModel = models.find((m) => m.id === selectedModelId) || models[0]
   const displayName = currentModel?.name || currentModel?.id || 'Modelo'
 
   return (
     <div ref={containerRef} style={{ position: 'relative', display: 'inline-block' }}>
       <button
+        ref={buttonRef}
         onClick={() => !disabled && setIsOpen(!isOpen)}
         disabled={disabled || models.length === 0}
         title="Selecionar modelo de IA"
@@ -62,12 +92,16 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
 
       {isOpen && (
         <div
+          ref={listRef}
           style={{
             position: 'absolute',
             bottom: '100%',
             right: 0,
             marginBottom: 8,
             minWidth: 200,
+            maxHeight,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
             backgroundColor: 'var(--bg-dropdown)',
             borderRadius: 12,
             border: '1px solid var(--border-card)',
@@ -84,6 +118,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
             return (
               <button
                 key={model.id}
+                data-selected={isSelected ? 'true' : undefined}
                 onClick={() => {
                   onSelectModel(model.id)
                   setIsOpen(false)

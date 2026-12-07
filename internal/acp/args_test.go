@@ -55,6 +55,24 @@ func TestDeriveAgentArgs(t *testing.T) {
 			expectError: false,
 		},
 		{
+			name:        "commandcode simples",
+			binaryPath:  "commandcode",
+			expected:    []string{"acp"},
+			expectError: false,
+		},
+		{
+			name:        "commandcode no Windows (.cmd)",
+			binaryPath:  `C:\Users\dev\AppData\Roaming\npm\commandcode.cmd`,
+			expected:    []string{"acp"},
+			expectError: false,
+		},
+		{
+			name:        "opencode simples",
+			binaryPath:  "/home/user/.opencode/bin/opencode",
+			expected:    []string{"acp"},
+			expectError: false,
+		},
+		{
 			name:        "executável desconhecido no Windows",
 			binaryPath:  `C:\tools\unknown-agent.exe`,
 			expected:    nil,

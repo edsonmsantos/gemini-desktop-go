@@ -216,14 +216,22 @@ func TestConfig_AutoUpdateEnabled(t *testing.T) {
 }
 
 func TestConfig_GetUpdateBaseURL(t *testing.T) {
+	origDefault := DefaultBackendURL
+	t.Cleanup(func() { DefaultBackendURL = origDefault })
+
 	var nilCfg *Config
-	if nilCfg.GetUpdateBaseURL() != "" {
-		t.Fatalf("esperava vazio para nil cfg, obteve %s", nilCfg.GetUpdateBaseURL())
+	if nilCfg.GetUpdateBaseURL() != origDefault {
+		t.Fatalf("esperava fallback para DefaultBackendURL (%q) para nil cfg, obteve %s", origDefault, nilCfg.GetUpdateBaseURL())
 	}
 
 	cfg := &Config{}
+	if cfg.GetUpdateBaseURL() != origDefault {
+		t.Fatalf("esperava fallback para DefaultBackendURL (%q) para config vazia, obteve %s", origDefault, cfg.GetUpdateBaseURL())
+	}
+
+	DefaultBackendURL = ""
 	if cfg.GetUpdateBaseURL() != "" {
-		t.Fatalf("esperava vazio para config vazia, obteve %s", cfg.GetUpdateBaseURL())
+		t.Fatalf("esperava vazio quando DefaultBackendURL está vazio, obteve %s", cfg.GetUpdateBaseURL())
 	}
 
 	cfg.BrowserBridgeUpdateBaseURL = "http://bridge-url.example.com"
@@ -234,6 +242,22 @@ func TestConfig_GetUpdateBaseURL(t *testing.T) {
 	cfg.UpdateBaseURL = "https://updates.primary.example.com"
 	if cfg.GetUpdateBaseURL() != "https://updates.primary.example.com" {
 		t.Fatalf("esperava precedência de UpdateBaseURL, obteve %s", cfg.GetUpdateBaseURL())
+	}
+}
+
+func TestConfig_GetLicenseBaseURL_DefaultAndCannotDisable(t *testing.T) {
+	t.Setenv("GEMINI_DESKTOP_LICENSE_URL", "")
+	t.Setenv("GEMINI_DESKTOP_UPDATE_URL", "")
+
+	cfg := &Config{}
+	if got := cfg.GetLicenseBaseURL(); got != DefaultBackendURL {
+		t.Fatalf("esperava DefaultBackendURL %q, obteve %q", DefaultBackendURL, got)
+	}
+
+	falseFlag := false
+	cfg.LicenseRequiredFlag = &falseFlag
+	if !cfg.LicenseRequired() {
+		t.Fatal("LicenseRequired não deve poder ser desabilitado via config.json")
 	}
 }
 
@@ -288,4 +312,3 @@ func TestConfig_Save_RoundTrip(t *testing.T) {
 		t.Errorf("Agent.Args divergente: %v", loaded.Agent.Args)
 	}
 }
-

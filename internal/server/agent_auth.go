@@ -24,6 +24,20 @@ func (s *Server) agentAuthStatus() agentauth.Status {
 	if s.agentAuthFn != nil {
 		return s.agentAuthFn()
 	}
+	if s.IsNativeEngine() {
+		s.engineMu.RLock()
+		prov := s.engineProvider
+		base := s.engineBaseURL
+		s.engineMu.RUnlock()
+		hasKey := s.resolvedAPIKey() != "" || strings.Contains(base, "127.0.0.1") || strings.Contains(base, "localhost")
+		return agentauth.Status{
+			Determined:    true,
+			Authenticated: hasKey,
+			Account:       prov,
+			Source:        "api-key",
+			CheckedAt:     time.Now(),
+		}
+	}
 	return agentauth.Detect(s.agentBinary)
 }
 
@@ -160,7 +174,15 @@ func (s *Server) agentAuthBlocked() bool {
 
 // requireAgentAuthenticated escreve 412 e devolve false quando o agente está
 // deslogado. Use no início dos handlers que disparam turnos.
+//
+// O gate só se aplica a motores que realmente usam o agente ACP. O motor nativo
+// (chave própria, provedor personalizado) e o modo "Tokens Stivetec" autenticam
+// por outros meios — bloquear turnos neles por falta de login do ACP impediria
+// o usuário de trabalhar com um motor que não depende disso.
 func (s *Server) requireAgentAuthenticated(w http.ResponseWriter) bool {
+	if s.IsNativeEngine() {
+		return true
+	}
 	if !s.agentAuthBlocked() {
 		return true
 	}

@@ -190,6 +190,7 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
         backgroundColor: 'var(--bg-card)',
         border: '1px solid var(--border-card)',
         overflow: 'hidden',
+        flexShrink: 0,
         boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
         fontSize: 13
       }}

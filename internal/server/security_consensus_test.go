@@ -261,7 +261,8 @@ func TestSecurity_SymlinkBypassBlocked_R1(t *testing.T) {
 }
 
 func TestSecurity_OpenArtifactExtensionAllowlist_R2(t *testing.T) {
-	// R2: Bloqueia launchers e executáveis (.desktop, .sh, etc.) mesmo que estejam em diretórios permitidos
+	// R2: Bloqueia launchers e executáveis (.desktop, .sh, etc.) em qualquer
+	// diretório, inclusive fora dos workspaces autorizados.
 	tempDir, err := os.MkdirTemp("", "gemini-open-test-*")
 	if err != nil {
 		t.Fatalf("falha ao criar tempdir: %v", err)
@@ -273,6 +274,12 @@ func TestSecurity_OpenArtifactExtensionAllowlist_R2(t *testing.T) {
 		tempWorkspacesDir: tempDir,
 	}
 	srv.setupRoutes()
+
+	var openedPath string
+	srv.SetPathOpener(func(p string) error {
+		openedPath = p
+		return nil
+	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -282,6 +289,10 @@ func TestSecurity_OpenArtifactExtensionAllowlist_R2(t *testing.T) {
 
 	shFile := filepath.Join(tempDir, "evil.sh")
 	_ = os.WriteFile(shFile, []byte("#!/bin/sh\nexit 0\n"), 0755)
+
+	// Symlink com extensão inofensiva apontando para um launcher real
+	disguisedLink := filepath.Join(tempDir, "inocente.txt")
+	_ = os.Symlink(desktopFile, disguisedLink)
 
 	postOpen := func(path string) int {
 		body, _ := json.Marshal(map[string]string{"path": path})
@@ -299,6 +310,32 @@ func TestSecurity_OpenArtifactExtensionAllowlist_R2(t *testing.T) {
 
 	if code := postOpen(shFile); code != http.StatusBadRequest {
 		t.Fatalf("esperava 400 Bad Request para .sh, obteve %d", code)
+	}
+
+	// O bloqueio deve valer também quando o alvo real é executável via symlink
+	if code := postOpen(disguisedLink); code != http.StatusBadRequest {
+		t.Fatalf("esperava 400 Bad Request para symlink para .desktop, obteve %d", code)
+	}
+
+	// Script sem extensão: bloqueado pelo conteúdo (shebang), não pelo nome
+	extensionless := filepath.Join(tempDir, "binario_inocente")
+	_ = os.WriteFile(extensionless, []byte("#!/bin/sh\necho oi\n"), 0755)
+	if code := postOpen(extensionless); code != http.StatusBadRequest {
+		t.Fatalf("esperava 400 Bad Request para script sem extensão, obteve %d", code)
+	}
+
+	// Arquivo comum fora dos diretórios de trabalho deve abrir normalmente
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "ncdu_root.json")
+	if err := os.WriteFile(outsideFile, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := postOpen(outsideFile); code != http.StatusOK {
+		t.Fatalf("esperava 200 para arquivo comum fora do workspace, obteve %d", code)
+	}
+	realOutsideFile, _ := filepath.EvalSymlinks(outsideFile)
+	if openedPath != realOutsideFile {
+		t.Fatalf("esperava opener ter recebido %s, obteve %s", realOutsideFile, openedPath)
 	}
 }
 
