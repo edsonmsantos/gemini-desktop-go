@@ -965,9 +965,13 @@ func (s *Server) runNativeTurn(ctx context.Context, conv *store.Conversation, se
 			in = 0
 		}
 		go func() {
+			cli := s.currentStivetecClient()
+			if cli == nil {
+				return
+			}
 			rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer rcancel()
-			if rerr := s.stivetecClient.ReportUsage(rctx, in, u.CachedTokens, u.CompletionTokens, 1); rerr != nil {
+			if rerr := cli.ReportUsage(rctx, in, u.CachedTokens, u.CompletionTokens, 1); rerr != nil {
 				log.Printf("[llm] falha ao reportar consumo: %v", rerr)
 			}
 		}()

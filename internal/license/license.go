@@ -200,24 +200,79 @@ func (v *Verifier) AuthPayload() (email, idToken, activationCode, deviceID strin
 		return "", "", "", "", false
 	}
 	deviceID = v.opts.DeviceID
-	saved, hasSaved := loadCredentials(v.resolvedCredentialsPath())
-	if hasSaved {
-		activationCode = saved.ActivationCode
-	}
-	if v.opts.IdentityWithToken != nil {
-		em, tok, idOK := v.opts.IdentityWithToken()
-		if idOK {
-			email = strings.ToLower(strings.TrimSpace(em))
-			idToken = strings.TrimSpace(tok)
-		}
-	}
-	if email == "" && hasSaved {
-		email = saved.Email
-	}
-	if email == "" && idToken == "" && activationCode == "" {
+	id := v.resolveIdentity(v.opts.Now())
+	if id.email == "" && id.idToken == "" && id.activationCode == "" {
 		return "", "", "", deviceID, false
 	}
-	return email, idToken, activationCode, deviceID, true
+	return id.email, id.idToken, id.activationCode, deviceID, true
+}
+
+type resolvedIdentity struct {
+	email          string
+	idToken        string
+	activationCode string
+	typedEmail     string
+	googleEmail    string
+	googleOK       bool
+}
+
+func (v *Verifier) resolveIdentity(now time.Time) resolvedIdentity {
+	savedCreds, hasSavedCreds := loadCredentials(v.resolvedCredentialsPath())
+	typedEmail := ""
+	activationCode := ""
+	if hasSavedCreds {
+		typedEmail = strings.ToLower(strings.TrimSpace(savedCreds.Email))
+		activationCode = strings.TrimSpace(savedCreds.ActivationCode)
+	}
+
+	var googleEmail, idToken string
+	var googleOK bool
+	if v.opts.IdentityWithToken != nil {
+		googleEmail, idToken, googleOK = v.opts.IdentityWithToken()
+		googleEmail = strings.ToLower(strings.TrimSpace(googleEmail))
+		idToken = strings.TrimSpace(idToken)
+	}
+
+	var email string
+	if typedEmail != "" {
+		email = typedEmail
+		// Não mistura e-mail digitado com id_token de outra conta Google nem
+		// envia id_token vencido quando já existe código de ativação.
+		if !(googleOK && googleEmail == typedEmail && idToken != "" && !(activationCode != "" && isJWTExpired(idToken, now))) {
+			idToken = ""
+		}
+	} else if googleOK && googleEmail != "" {
+		if strings.Contains(googleEmail, "@") {
+			email = googleEmail
+		}
+	}
+
+	return resolvedIdentity{
+		email:          email,
+		idToken:        idToken,
+		activationCode: activationCode,
+		typedEmail:     typedEmail,
+		googleEmail:    googleEmail,
+		googleOK:       googleOK,
+	}
+}
+
+func isJWTExpired(token string, now time.Time) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp <= 0 {
+		return false
+	}
+	return now.Unix() >= claims.Exp
 }
 
 // Verify consulta o servidor e devolve o estado atual.
@@ -253,17 +308,13 @@ func (v *Verifier) verify(ctx context.Context, bypassCache bool) State {
 	cached, hasCache := loadCache(cachePath)
 	cacheUsable := hasCache && cacheValid(cached, now) && cacheMatchesDevice(cached, v.opts.DeviceID)
 
-	savedCreds, hasSavedCreds := loadCredentials(v.resolvedCredentialsPath())
-	typedEmail := ""
-	activationCode := ""
-	if hasSavedCreds {
-		typedEmail = savedCreds.Email
-		activationCode = savedCreds.ActivationCode
-	}
-
-	googleEmail, idToken, googleOK := v.opts.IdentityWithToken()
-	googleEmail = strings.ToLower(strings.TrimSpace(googleEmail))
-	idToken = strings.TrimSpace(idToken)
+	id := v.resolveIdentity(now)
+	typedEmail := id.typedEmail
+	activationCode := id.activationCode
+	googleEmail := id.googleEmail
+	googleOK := id.googleOK
+	email := id.email
+	idToken := id.idToken
 
 	isGoogleAgent := v.opts.IsGoogleAgent != nil && v.opts.IsGoogleAgent()
 	if isGoogleAgent && googleOK && googleEmail != "" && typedEmail != "" && typedEmail != googleEmail {
@@ -277,18 +328,6 @@ func (v *Verifier) verify(ctx context.Context, bypassCache bool) State {
 			Source:     "identity",
 			Error:      fmt.Sprintf("O e-mail informado (%s) não confere com a conta Google ativa no Gemini (%s).", typedEmail, googleEmail),
 		})
-	}
-
-	var email string
-	if typedEmail != "" {
-		email = typedEmail
-		if !(googleOK && googleEmail == typedEmail && idToken != "") {
-			idToken = ""
-		}
-	} else if googleOK && googleEmail != "" {
-		if strings.Contains(googleEmail, "@") {
-			email = googleEmail
-		}
 	}
 
 	if email != "" && !strings.Contains(email, "@") && idToken == "" {

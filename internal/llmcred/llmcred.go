@@ -25,6 +25,7 @@ import (
 
 // Credential é o que o backend devolve e o cliente usa para falar com o gateway.
 type Credential struct {
+	Email     string    `json:"email,omitempty"`
 	BaseURL   string    `json:"baseURL"`
 	APIKey    string    `json:"apiKey"`
 	Plan      string    `json:"plan"`
@@ -46,6 +47,17 @@ type Usage struct {
 	LimitReached bool   `json:"limitReached"`
 }
 
+// AuthPayload fornece as credenciais da licença atual (Google ou e-mail + código
+// de ativação) para autenticar no backend.
+type AuthPayload struct {
+	Email          string
+	IDToken        string
+	ActivationCode string
+}
+
+// AuthProvider devolve a identidade completa da licença atual.
+type AuthProvider func() (AuthPayload, bool)
+
 // Identity fornece e-mail e id_token da conta Google logada.
 type Identity func() (email, idToken string, ok bool)
 
@@ -57,7 +69,10 @@ type Config struct {
 	CachePath string
 	// HTTPClient opcional; padrão com timeout curto.
 	HTTPClient *http.Client
-	// Identity fornece a identidade. Obrigatória.
+	// Auth fornece a identidade da licença (Google ou código de ativação).
+	// Quando definido, tem prioridade sobre Identity.
+	Auth AuthProvider
+	// Identity fornece e-mail e id_token (fallback quando Auth é nil).
 	Identity Identity
 }
 
@@ -116,34 +131,68 @@ func (c *Client) Cached() (*Credential, bool) {
 	return cred, true
 }
 
-// Fetch busca uma credencial nova. Se force=false e houver cache válido, usa o
-// cache para evitar tráfego desnecessário.
+func (c *Client) authFields() (AuthPayload, error) {
+	var auth AuthPayload
+	var ok bool
+	switch {
+	case c.cfg.Auth != nil:
+		auth, ok = c.cfg.Auth()
+	case c.cfg.Identity != nil:
+		var em, tok string
+		em, tok, ok = c.cfg.Identity()
+		auth = AuthPayload{Email: em, IDToken: tok}
+	default:
+		return AuthPayload{}, ErrNotAuthenticated
+	}
+
+	auth.Email = strings.TrimSpace(auth.Email)
+	auth.IDToken = strings.TrimSpace(auth.IDToken)
+	auth.ActivationCode = strings.TrimSpace(auth.ActivationCode)
+	if !ok || (auth.Email == "" && auth.IDToken == "" && auth.ActivationCode == "") {
+		return AuthPayload{}, ErrNotAuthenticated
+	}
+	return auth, nil
+}
+
+func authPayloadMap(auth AuthPayload, extra map[string]any) map[string]any {
+	payload := make(map[string]any, len(extra)+3)
+	for k, v := range extra {
+		payload[k] = v
+	}
+	if auth.Email != "" {
+		payload["email"] = auth.Email
+	}
+	if auth.IDToken != "" {
+		payload["idToken"] = auth.IDToken
+	}
+	if auth.ActivationCode != "" {
+		payload["activationCode"] = auth.ActivationCode
+	}
+	return payload
+}
+
+// Fetch busca uma credencial nova. Se force=false e houver cache válido para a
+// conta atual, usa o cache para evitar tráfego desnecessário.
 func (c *Client) Fetch(ctx context.Context, force bool) (*Credential, error) {
+	auth, err := c.authFields()
+	if err != nil {
+		return nil, err
+	}
+
 	if !force {
 		if cred, ok := c.Cached(); ok {
-			return cred, nil
+			if cred.Email == "" || auth.Email == "" || strings.EqualFold(cred.Email, auth.Email) {
+				return cred, nil
+			}
 		}
 	}
 
-	if c.cfg.Identity == nil {
-		return nil, ErrNotAuthenticated
-	}
-	email, idToken, ok := c.cfg.Identity()
-	if !ok || (email == "" && idToken == "") {
-		return nil, ErrNotAuthenticated
-	}
-
-	payload := map[string]string{}
-	if email != "" {
-		payload["email"] = email
-	}
-	if idToken != "" {
-		payload["idToken"] = idToken
-	}
-
-	cred, err := c.post(ctx, "/api/llm/credentials", payload)
+	cred, err := c.post(ctx, "/api/llm/credentials", authPayloadMap(auth, nil))
 	if err != nil {
 		return nil, err
+	}
+	if auth.Email != "" {
+		cred.Email = strings.ToLower(auth.Email)
 	}
 	cred.FetchedAt = time.Now()
 	c.storeCache(cred)
@@ -152,22 +201,12 @@ func (c *Client) Fetch(ctx context.Context, force bool) (*Credential, error) {
 
 // RefreshUsage atualiza o consumo exibido, mantendo a mesma identidade.
 func (c *Client) RefreshUsage(ctx context.Context) (*Usage, error) {
-	if c.cfg.Identity == nil {
-		return nil, ErrNotAuthenticated
-	}
-	email, idToken, ok := c.cfg.Identity()
-	if !ok || (email == "" && idToken == "") {
-		return nil, ErrNotAuthenticated
-	}
-	payload := map[string]string{}
-	if email != "" {
-		payload["email"] = email
-	}
-	if idToken != "" {
-		payload["idToken"] = idToken
+	auth, err := c.authFields()
+	if err != nil {
+		return nil, err
 	}
 
-	body, status, err := c.do(ctx, "/api/llm/usage", payload)
+	body, status, err := c.doJSON(ctx, "/api/llm/usage", authPayloadMap(auth, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -190,29 +229,20 @@ func (c *Client) RefreshUsage(ctx context.Context) (*Usage, error) {
 //
 // Falha aqui nunca deve interromper o turno: é métrica, não caminho crítico.
 func (c *Client) ReportUsage(ctx context.Context, in, cache, out, requests int) error {
-	if c.cfg.Identity == nil {
-		return ErrNotAuthenticated
-	}
-	email, idToken, ok := c.cfg.Identity()
-	if !ok || (email == "" && idToken == "") {
-		return ErrNotAuthenticated
+	auth, err := c.authFields()
+	if err != nil {
+		return err
 	}
 	if in <= 0 && cache <= 0 && out <= 0 {
 		return nil
 	}
 
-	payload := map[string]any{
+	payload := authPayloadMap(auth, map[string]any{
 		"inputTokens":  in,
 		"cacheTokens":  cache,
 		"outputTokens": out,
 		"requests":     requests,
-	}
-	if email != "" {
-		payload["email"] = email
-	}
-	if idToken != "" {
-		payload["idToken"] = idToken
-	}
+	})
 
 	body, status, err := c.doJSON(ctx, "/api/llm/usage/report", payload)
 	if err != nil {
@@ -224,8 +254,8 @@ func (c *Client) ReportUsage(ctx context.Context, in, cache, out, requests int) 
 	return nil
 }
 
-func (c *Client) post(ctx context.Context, path string, payload map[string]string) (*Credential, error) {
-	body, status, err := c.do(ctx, path, payload)
+func (c *Client) post(ctx context.Context, path string, payload map[string]any) (*Credential, error) {
+	body, status, err := c.doJSON(ctx, path, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -272,38 +302,6 @@ func (c *Client) doJSON(ctx context.Context, path string, payload map[string]any
 	return body, resp.StatusCode, nil
 }
 
-func (c *Client) do(ctx context.Context, path string, payload map[string]string) ([]byte, int, error) {
-	base := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
-	if base == "" {
-		return nil, 0, errors.New("servidor de tokens não configurado")
-	}
-
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, strings.NewReader(string(raw)))
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Gmd-Version", updater.AppVersion)
-	req.Header.Set("X-Gmd-OS", runtime.GOOS)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("servidor de tokens inacessível: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if readErr != nil {
-		return nil, 0, fmt.Errorf("falha ao ler resposta do servidor: %w", readErr)
-	}
-	return body, resp.StatusCode, nil
-}
-
 // classify traduz o erro HTTP do backend num erro que o chamador entende.
 func classify(status int, body []byte) error {
 	var parsed struct {
@@ -323,7 +321,7 @@ func classify(status int, body []byte) error {
 		return fmt.Errorf("%w: %s", ErrSuspended, msg)
 	case "not_licensed", "suspended", "expired":
 		return fmt.Errorf("%w: %s", ErrNotLicensed, msg)
-	case "invalid_token", "invalid_activation_code":
+	case "invalid_token", "expired_token", "invalid_activation_code":
 		return fmt.Errorf("%w: %s", ErrNotAuthenticated, msg)
 	}
 

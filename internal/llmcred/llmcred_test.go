@@ -173,3 +173,92 @@ func TestInvalidateClearsCache(t *testing.T) {
 		t.Error("arquivo de cache deveria ter sido removido")
 	}
 }
+
+func TestFetchAndUsageWithActivationCode(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["email"] != "thiago@example.com" || body["activationCode"] != "GMD-1111-2222-3333" || body["idToken"] != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "credenciais inválidas", "code": "invalid_activation_code"})
+			return
+		}
+		switch r.URL.Path {
+		case "/api/llm/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"baseURL": "https://llm.exemplo.com/v1",
+				"apiKey":  "sk-code-123",
+				"plan":    "free",
+				"combo":   "stv/eco",
+			})
+		case "/api/llm/usage":
+			_ = json.NewEncoder(w).Encode(map[string]any{"plan": "free", "tokens": 500, "costPercent": 1})
+		case "/api/llm/usage/report":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Config{
+		BaseURL:   srv.URL,
+		CachePath: filepath.Join(t.TempDir(), "cred.json"),
+		Auth: func() (AuthPayload, bool) {
+			return AuthPayload{
+				Email:          "thiago@example.com",
+				ActivationCode: "GMD-1111-2222-3333",
+			}, true
+		},
+	})
+
+	cred, err := c.Fetch(context.Background(), false)
+	if err != nil || cred.APIKey != "sk-code-123" {
+		t.Fatalf("Fetch com activationCode falhou: cred=%+v err=%v", cred, err)
+	}
+	u, err := c.RefreshUsage(context.Background())
+	if err != nil || u.Tokens != 500 {
+		t.Fatalf("RefreshUsage com activationCode falhou: u=%+v err=%v", u, err)
+	}
+	if err := c.ReportUsage(context.Background(), 100, 0, 50, 1); err != nil {
+		t.Fatalf("ReportUsage com activationCode falhou: %v", err)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("esperava 3 chamadas ao backend, obteve %v", paths)
+	}
+}
+
+func TestFetchInvalidatesCacheOnEmailChange(t *testing.T) {
+	currentEmail := "a@example.com"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"baseURL": "https://llm.exemplo.com/v1",
+			"apiKey":  "sk-" + body["email"],
+			"plan":    "free",
+			"combo":   "stv/eco",
+		})
+	}))
+	defer srv.Close()
+
+	c := New(Config{
+		BaseURL:   srv.URL,
+		CachePath: filepath.Join(t.TempDir(), "cred.json"),
+		Auth: func() (AuthPayload, bool) {
+			return AuthPayload{Email: currentEmail, ActivationCode: "GMD-1"}, true
+		},
+	})
+
+	cred1, err := c.Fetch(context.Background(), false)
+	if err != nil || cred1.APIKey != "sk-a@example.com" {
+		t.Fatalf("primeira busca falhou: %+v %v", cred1, err)
+	}
+	currentEmail = "b@example.com"
+	cred2, err := c.Fetch(context.Background(), false)
+	if err != nil || cred2.APIKey != "sk-b@example.com" {
+		t.Fatalf("mudança de conta deveria buscar nova credencial, obteve: %+v %v", cred2, err)
+	}
+}

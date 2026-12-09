@@ -183,8 +183,8 @@ type Server struct {
 	// synthesisModel ativa a etapa final de síntese (resposta sem ferramentas).
 	synthesisModel string
 	// Cliente do modo "Tokens Stivetec" (credencial provisionada pelo backend).
-	stivetecClient     *llmcred.Client
-	stivetecOnce       sync.Once
+	stivetecMu     sync.Mutex
+	stivetecClient *llmcred.Client
 	engineAPIKey       string
 	engineDefaultModel string
 	reasoningEffort    string

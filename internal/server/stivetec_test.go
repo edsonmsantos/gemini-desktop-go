@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"geminidesktop-go/internal/config"
+	"geminidesktop-go/internal/license"
 )
 
 // TestStivetecEngineIntegration exercita o modo "Tokens Stivetec" ponta a ponta:
@@ -146,4 +147,86 @@ func TestStivetecEngineIntegration(t *testing.T) {
 	}
 
 	_ = context.Background()
+}
+
+func TestStivetecWithActivationCodeAndGoogleMismatch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	if err := os.MkdirAll(filepath.Join(dir, ".geminidesktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotEmail, gotCode, gotTok string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotEmail = body["email"]
+		gotCode = body["activationCode"]
+		gotTok = body["idToken"]
+
+		if gotEmail != "thiago.saul.agy@gmail.com" || gotCode != "GMD-1111-2222-3333" || gotTok != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "E-mail informado não confere com a conta do token Google",
+				"code":  "invalid_token",
+			})
+			return
+		}
+		switch r.URL.Path {
+		case "/api/llm/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"baseURL": "http://127.0.0.1:1/v1",
+				"apiKey":  "sk-thiago",
+				"plan":    "free",
+				"combo":   "stv/eco",
+			})
+		case "/api/llm/usage":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan": "free", "tokens": 0, "costPercent": 0,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+
+	cfgPath := filepath.Join(dir, ".geminidesktop", "config.json")
+	cfg := &config.Config{
+		Engine:         config.EngineConfig{Type: "native", Provider: "stivetec"},
+		DefaultCWD:     dir,
+		Port:           8399,
+		LicenseBaseURL: backend.URL,
+	}
+	if err := cfg.Save(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	v := license.New(license.Options{
+		BaseURL:           backend.URL,
+		CachePath:         filepath.Join(dir, ".geminidesktop", "license_cache.json"),
+		CredentialsPath:   filepath.Join(dir, ".geminidesktop", "license_auth.json"),
+		DeviceID:          "device-win-01",
+		IdentityWithToken: func() (string, string, bool) { return "outra@gmail.com", "tok.stale", true },
+	})
+	if err := v.SetCredentials("thiago.saul.agy@gmail.com", "GMD-1111-2222-3333"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServerV2(nil, dir, nil, nil)
+	srv.SetConfigPath(cfgPath)
+	srv.SetLicenseVerifier(v)
+	srv.ConfigureEngine(cfg)
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/stivetec/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var st map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st["available"] != true || st["plan"] != "free" {
+		t.Fatalf("esperava available=true plan=free, obteve %+v (email=%q code=%q tok=%q)", st, gotEmail, gotCode, gotTok)
+	}
 }

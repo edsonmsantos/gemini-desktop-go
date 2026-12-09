@@ -8,6 +8,7 @@
 package agentauth
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -141,7 +142,10 @@ func ReadOAuthIDToken() (idToken, email string, ok bool) {
 		return "", "", false
 	}
 	tok := strings.TrimSpace(creds.IDToken)
-	email = readGoogleAccount(home)
+	email = jwtEmail(tok)
+	if email == "" {
+		email = readGoogleAccount(home)
+	}
 	if tok == "" {
 		return "", email, false
 	}
@@ -176,7 +180,32 @@ func parseCredentialBlob(blob []byte) (idToken, email string, ok bool) {
 	if err := json.Unmarshal(blob, &parsed); err != nil {
 		return "", "", false
 	}
-	return strings.TrimSpace(parsed.IDToken), strings.TrimSpace(parsed.Email), true
+	idTok := strings.TrimSpace(parsed.IDToken)
+	email = strings.TrimSpace(parsed.Email)
+	if claimEmail := jwtEmail(idTok); claimEmail != "" {
+		email = claimEmail
+	}
+	return idTok, email, true
+}
+
+// jwtEmail extrai a claim "email" do payload de um JWT sem validar assinatura.
+// Evita parear um id_token antigo com o e-mail de outra conta em arquivos locais.
+func jwtEmail(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(claims.Email))
 }
 
 // readGoogleAccount lê o e-mail ativo em ~/.gemini/google_accounts.json.

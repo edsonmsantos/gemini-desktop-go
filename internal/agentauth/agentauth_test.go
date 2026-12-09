@@ -1,6 +1,7 @@
 package agentauth
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,5 +123,43 @@ func TestReadOAuthIDToken(t *testing.T) {
 	tok, email, ok := ReadOAuthIDToken()
 	if !ok || tok != "tok.header.sig" || email != "cli@example.com" {
 		t.Fatalf("ReadOAuthIDToken falhou: ok=%v tok=%q email=%q", ok, tok, email)
+	}
+}
+
+func makeTestJWT(email string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
+	pay := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"` + email + `"}`))
+	return hdr + "." + pay + ".sig"
+}
+
+func TestReadOAuthIDToken_PrefersJWTClaimOverAccountsFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	dir := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	jwt := makeTestJWT("TokenUser@Example.com")
+	if err := os.WriteFile(filepath.Join(dir, "oauth_creds.json"), []byte(`{"id_token":"`+jwt+`"}`), 0o600); err != nil {
+		t.Fatalf("creds: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "google_accounts.json"), []byte(`{"active":"other@example.com"}`), 0o600); err != nil {
+		t.Fatalf("accounts: %v", err)
+	}
+
+	tok, email, ok := ReadOAuthIDToken()
+	if !ok || tok != jwt || email != "tokenuser@example.com" {
+		t.Fatalf("esperava email do JWT, obteve ok=%v tok=%q email=%q", ok, tok, email)
+	}
+}
+
+func TestParseCredentialBlob_PrefersJWTClaim(t *testing.T) {
+	jwt := makeTestJWT("real@example.com")
+	blob := []byte(`{"id_token_email":"stale@example.com","id_token":"` + jwt + `"}`)
+	tok, email, ok := parseCredentialBlob(blob)
+	if !ok || tok != jwt || email != "real@example.com" {
+		t.Fatalf("esperava email do JWT no blob, obteve ok=%v tok=%q email=%q", ok, tok, email)
 	}
 }

@@ -7,4 +7,4 @@ package updater
 //	go build -ldflags "-X geminidesktop-go/internal/updater.AppVersion=0.5.0" ...
 //
 // O valor padrão deve acompanhar o campo productVersion do wails.json.
-var AppVersion = "0.5.17"
+var AppVersion = "0.5.18"

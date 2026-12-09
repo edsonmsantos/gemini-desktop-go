@@ -19,38 +19,82 @@ import (
 // É uma opção ADICIONAL — não substitui ACP nem o motor nativo com chave própria.
 const engineProviderStivetec = "stivetec"
 
+func (s *Server) ensureStivetecClient() *llmcred.Client {
+	s.stivetecMu.Lock()
+	defer s.stivetecMu.Unlock()
+	if s.stivetecClient != nil {
+		return s.stivetecClient
+	}
+
+	base := ""
+	if cfg, err := config.LoadOrInit(s.resolvedConfigPath()); err == nil && cfg != nil {
+		base = cfg.GetLicenseBaseURL()
+	}
+	if strings.TrimSpace(base) == "" {
+		base = config.DefaultBackendURL
+	}
+
+	// A identidade é a mesma da licença (conta Google ou e-mail + código de
+	// ativação via licenseVerifier), evitando divergências e suportando
+	// máquinas ativadas sem login Google no agente.
+	s.stivetecClient = llmcred.New(llmcred.Config{
+		BaseURL: base,
+		Auth:    s.stivetecAuthProvider(),
+	})
+	log.Printf("[llm] modo Tokens Stivetec disponível via %s", base)
+	return s.stivetecClient
+}
+
+func (s *Server) currentStivetecClient() *llmcred.Client {
+	s.stivetecMu.Lock()
+	cli := s.stivetecClient
+	s.stivetecMu.Unlock()
+	return cli
+}
+
+func (s *Server) invalidateStivetec() {
+	if cli := s.currentStivetecClient(); cli != nil {
+		cli.Invalidate()
+	}
+}
+
+func (s *Server) stivetecAuthProvider() llmcred.AuthProvider {
+	return func() (llmcred.AuthPayload, bool) {
+		s.licenseMu.RLock()
+		v := s.licenseVerifier
+		s.licenseMu.RUnlock()
+		if v != nil {
+			email, tok, code, _, ok := v.AuthPayload()
+			if !ok {
+				return llmcred.AuthPayload{}, false
+			}
+			return llmcred.AuthPayload{
+				Email:          email,
+				IDToken:        tok,
+				ActivationCode: code,
+			}, true
+		}
+
+		email, tok, ok := license.DefaultIdentityWithToken()
+		if !ok {
+			return llmcred.AuthPayload{}, false
+		}
+		return llmcred.AuthPayload{Email: email, IDToken: tok}, true
+	}
+}
+
 // stivetecCredential devolve a credencial do modo Stivetec, criando o cliente na
 // primeira chamada. force=true ignora o cache local (usado pelo botão
 // "Sincronizar" e depois de um 401 do gateway).
 func (s *Server) stivetecCredential(ctx context.Context, force bool) (*llmcred.Credential, error) {
-	s.stivetecOnce.Do(func() {
-		base := ""
-		if cfg, err := config.LoadOrInit(s.resolvedConfigPath()); err == nil && cfg != nil {
-			base = cfg.GetLicenseBaseURL()
-		}
-		if strings.TrimSpace(base) == "" {
-			base = config.DefaultBackendURL
-		}
-
-		// A identidade é a mesma usada na licença: e-mail + id_token da conta
-		// Google logada no agente. Assim o backend reconhece a licença sem
-		// exigir um segundo login.
-		identity := license.DefaultIdentityWithToken
-
-		s.stivetecClient = llmcred.New(llmcred.Config{
-			BaseURL:  base,
-			Identity: identity,
-		})
-		log.Printf("[llm] modo Tokens Stivetec disponível via %s", base)
-	})
-
-	if s.stivetecClient == nil {
+	cli := s.ensureStivetecClient()
+	if cli == nil {
 		return nil, errors.New("cliente de tokens não inicializado")
 	}
 	if force {
-		s.stivetecClient.Invalidate()
+		cli.Invalidate()
 	}
-	return s.stivetecClient.Fetch(ctx, force)
+	return cli.Fetch(ctx, force)
 }
 
 // StivetecUsage devolve o consumo do mês para a UI (tokens + % do plano).
@@ -58,7 +102,11 @@ func (s *Server) StivetecUsage(ctx context.Context) (*llmcred.Usage, error) {
 	if _, err := s.stivetecCredential(ctx, false); err != nil {
 		return nil, err
 	}
-	return s.stivetecClient.RefreshUsage(ctx)
+	cli := s.currentStivetecClient()
+	if cli == nil {
+		return nil, errors.New("cliente de tokens não inicializado")
+	}
+	return cli.RefreshUsage(ctx)
 }
 
 // IsStivetecEngine informa se o motor ativo é o modo de tokens próprios.
@@ -90,7 +138,7 @@ func (s *Server) handleStivetecStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	usage, uerr := s.stivetecClient.RefreshUsage(ctx)
+	usage, uerr := s.currentStivetecClient().RefreshUsage(ctx)
 	if uerr != nil {
 		// Credencial ok, consumo indisponível: não invalida o modo.
 		_ = json.NewEncoder(w).Encode(map[string]any{

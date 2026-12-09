@@ -143,6 +143,7 @@ func (s *Server) handleLicenseActivate(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Falha ao salvar credenciais de licença"})
 		return
 	}
+	s.invalidateStivetec()
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

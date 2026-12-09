@@ -586,3 +586,55 @@ func TestVerifyNonEmailUsernameFallsBackToNoIdentity(t *testing.T) {
 		t.Fatalf("não deveria preencher Email com username sem @, obteve %q", st.Email)
 	}
 }
+
+func TestAuthPayloadPrefersSavedCredentialsOverMismatchedGoogle(t *testing.T) {
+	keys := newTestKeys(t)
+	dir := t.TempDir()
+	v := New(Options{
+		BaseURL:           "https://license.exemplo.com",
+		PublicKeyBase64:   keys.pubB64,
+		CachePath:         filepath.Join(dir, "lic.json"),
+		CredentialsPath:   filepath.Join(dir, "creds.json"),
+		DeviceID:          "device-test-0001",
+		IdentityWithToken: func() (string, string, bool) { return "outra@gmail.com", "jwt.other", true },
+	})
+	if err := v.SetCredentials("Thiago.Saul.Agy@gmail.com", "gmd-1111-2222-3333"); err != nil {
+		t.Fatalf("SetCredentials: %v", err)
+	}
+
+	email, tok, code, dev, ok := v.AuthPayload()
+	if !ok {
+		t.Fatal("esperava ok=true")
+	}
+	if email != "thiago.saul.agy@gmail.com" || tok != "" || code != "GMD-1111-2222-3333" || dev != "device-test-0001" {
+		t.Fatalf("AuthPayload inesperado: email=%q tok=%q code=%q dev=%q", email, tok, code, dev)
+	}
+}
+
+func TestAuthPayloadClearsExpiredJWTWhenActivationCodePresent(t *testing.T) {
+	keys := newTestKeys(t)
+	dir := t.TempDir()
+	now := time.Unix(1700000000, 0)
+
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
+	pay := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"thiago@example.com","exp":1699999000}`))
+	expiredJWT := hdr + "." + pay + ".sig"
+
+	v := New(Options{
+		BaseURL:           "https://license.exemplo.com",
+		PublicKeyBase64:   keys.pubB64,
+		CachePath:         filepath.Join(dir, "lic.json"),
+		CredentialsPath:   filepath.Join(dir, "creds.json"),
+		DeviceID:          "device-test-0001",
+		Now:               func() time.Time { return now },
+		IdentityWithToken: func() (string, string, bool) { return "thiago@example.com", expiredJWT, true },
+	})
+	if err := v.SetCredentials("thiago@example.com", "GMD-AAAA-BBBB-CCCC"); err != nil {
+		t.Fatalf("SetCredentials: %v", err)
+	}
+
+	email, tok, code, _, ok := v.AuthPayload()
+	if !ok || email != "thiago@example.com" || tok != "" || code != "GMD-AAAA-BBBB-CCCC" {
+		t.Fatalf("esperava idToken vencido limpo quando há código de ativação: ok=%v email=%q tok=%q code=%q", ok, email, tok, code)
+	}
+}
