@@ -14,12 +14,13 @@ import (
 	"geminidesktop-go/internal/store"
 )
 
-// Artifact representa um arquivo criado/modificado pelo agente na conversa
+// Artifact representa um arquivo (ou diretório) criado/modificado pelo agente na conversa
 type Artifact struct {
 	Path     string `json:"path"`
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
-	Modified int64  `json:"modified"` // unix millis
+	Modified int64  `json:"modified"`        // unix millis
+	IsDir    bool   `json:"isDir,omitempty"` // true quando o artefato é um diretório
 }
 
 // Diretórios ignorados na varredura de artefatos (pesados/irrelevantes)
@@ -27,6 +28,18 @@ var artifactSkipDirs = map[string]bool{
 	".git": true, "node_modules": true, "__pycache__": true,
 	".venv": true, "venv": true, "vendor": true, "dist": true,
 	"build": true, "target": true, ".cache": true, "venv310": true,
+}
+
+// Extensões de scripts auxiliares de processamento: não são entregáveis do
+// usuário e por isso ficam fora da lista de artefatos (.py/.js seguem listados)
+var artifactScriptExts = map[string]bool{
+	".sh": true, ".bash": true, ".zsh": true, ".bat": true,
+	".cmd": true, ".ps1": true, ".fish": true,
+}
+
+// isArtifactScript indica se o path tem extensão de script auxiliar
+func isArtifactScript(path string) bool {
+	return artifactScriptExts[strings.ToLower(filepath.Ext(path))]
 }
 
 const (
@@ -38,7 +51,10 @@ var (
 	mdFileLinkRe = regexp.MustCompile(`\[([^\]]*)\]\((file:///[^)\s]+|/[^)\s]+|[^)\s:]+\.[a-zA-Z0-9_.-]{1,15})\)`)
 	bareFileRe   = regexp.MustCompile(`file:///[^\s<>"')\]]+`)
 	absPathRe    = regexp.MustCompile(`/(?:home|tmp|Users|var)/[^\s<>"')\]:]+\.[a-zA-Z0-9_.-]{1,15}`)
-	toolPathRe   = regexp.MustCompile(`(?:File|path|out_path|output)\s*[:=]?\s*['"]?([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_.-]{1,15})['"]?`)
+	// Caminhos absolutos terminando em "/" (diretórios). A barra final evita
+	// casar palavras comuns; crase é excluída para funcionar em code spans.
+	absDirRe   = regexp.MustCompile("/(?:home|tmp|Users|var)/[^\\s<>\"')\\]`]+")
+	toolPathRe = regexp.MustCompile(`(?:File|path|out_path|output)\s*[:=]?\s*['"]?([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_.-]{1,15})['"]?`)
 )
 
 func cleanCandidatePath(raw, cwd, home string) string {
@@ -92,15 +108,25 @@ func extractArtifactsFromMessages(messages []*store.Message, cwd string) []Artif
 			return
 		}
 		fi, err := os.Stat(p)
-		if err != nil || fi.IsDir() {
+		if err != nil {
 			return
+		}
+		isDir := fi.IsDir()
+		// Scripts auxiliares de processamento não entram na lista
+		if !isDir && isArtifactScript(p) {
+			return
+		}
+		var size int64
+		if !isDir {
+			size = fi.Size()
 		}
 		seen[p] = true
 		out = append(out, Artifact{
 			Path:     p,
 			Name:     filepath.Base(p),
-			Size:     fi.Size(),
+			Size:     size,
 			Modified: fi.ModTime().UnixMilli(),
+			IsDir:    isDir,
 		})
 	}
 
@@ -119,6 +145,10 @@ func extractArtifactsFromMessages(messages []*store.Message, cwd string) []Artif
 			checkAndAdd(m)
 		}
 		for _, m := range absPathRe.FindAllString(text, -1) {
+			checkAndAdd(m)
+		}
+		// Diretórios referenciados com barra final (ex.: .../command-code-goat/)
+		for _, m := range absDirRe.FindAllString(text, -1) {
 			checkAndAdd(m)
 		}
 		for _, m := range toolPathRe.FindAllStringSubmatch(text, -1) {
@@ -224,6 +254,10 @@ func walkArtifacts(root, dir string, depth int, baseline time.Time) []Artifact {
 		}
 		info, err := e.Info()
 		if err != nil || (!baseline.IsZero() && info.ModTime().Before(baseline)) {
+			continue
+		}
+		// Scripts auxiliares de processamento não entram na lista
+		if isArtifactScript(full) {
 			continue
 		}
 		rel, err := filepath.Rel(root, full)

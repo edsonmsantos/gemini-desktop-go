@@ -1,12 +1,19 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { UpdateInfo } from '../types'
+import { scheduleInstallOnQuit } from '../api'
 
 interface UpdateBannerProps {
   update: UpdateInfo | null
-  status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error' | 'scheduled'
   onInstall: () => void
   onDismiss: () => void
   isInstalling?: boolean
+  /** Há um turno em andamento: instalar agora mataria a resposta em curso. */
+  isStreaming?: boolean
+  /** A atualização já está agendada para ser aplicada ao fechar o app. */
+  updateScheduled?: boolean
+  /** Notifica o App quando o agendamento é criado. */
+  onScheduledChange?: (scheduled: boolean) => void
 }
 
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({
@@ -14,12 +21,42 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   status = 'ready',
   onInstall,
   onDismiss,
-  isInstalling = false
+  isInstalling = false,
+  isStreaming = false,
+  updateScheduled = false,
+  onScheduledChange
 }) => {
+  const [isScheduling, setIsScheduling] = useState<boolean>(false)
+  const [scheduleError, setScheduleError] = useState<string | null>(null)
+
   if (!update && status !== 'downloading') return null
-  if (status === 'idle') return null
+  if (status === 'idle' && !update) return null
 
   const isDownloading = status === 'downloading'
+  const scheduled = updateScheduled || status === 'scheduled'
+  const actionsDisabled = isInstalling || isScheduling
+
+  const handleScheduleInstall = async () => {
+    if (isScheduling) return
+    setIsScheduling(true)
+    setScheduleError(null)
+    try {
+      const err = await scheduleInstallOnQuit()
+      if (err) {
+        setScheduleError(err)
+        return
+      }
+      onScheduledChange?.(true)
+    } catch (error) {
+      setScheduleError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Não foi possível agendar a instalação ao sair.'
+      )
+    } finally {
+      setIsScheduling(false)
+    }
+  }
 
   return (
     <div
@@ -33,7 +70,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         width: '90%',
         maxWidth: 580,
         backgroundColor: 'var(--bg-modal, #1e1f20)',
-        border: '1px solid var(--accent, #4285f4)',
+        border: '1px solid var(--accent)',
         borderRadius: 12,
         padding: '14px 18px',
         boxShadow: '0 12px 32px rgba(0, 0, 0, 0.5), 0 0 16px rgba(66, 133, 244, 0.25)',
@@ -55,7 +92,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: 'var(--accent, #4285f4)',
+              color: 'var(--accent)',
               flexShrink: 0
             }}
           >
@@ -74,6 +111,8 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             <div style={{ fontSize: 12, color: 'var(--text-secondary, #9aa0a6)', marginTop: 2 }}>
               {isDownloading
                 ? 'O download está sendo realizado em segundo plano. Avisaremos assim que concluir.'
+                : scheduled
+                ? 'A atualização será instalada ao fechar o aplicativo.'
                 : update?.notes
                 ? update.notes
                 : 'O aplicativo será reiniciado para aplicar a atualização com segurança.'}
@@ -104,7 +143,13 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         </button>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+      {scheduleError && (
+        <div style={{ fontSize: 12, color: 'var(--status-failed, #f28b82)', marginTop: 2 }}>
+          {scheduleError}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
         <button
           type="button"
           onClick={onDismiss}
@@ -131,7 +176,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
               gap: 8,
               padding: '6px 14px',
               fontSize: 12,
-              color: 'var(--accent, #4285f4)'
+              color: 'var(--accent)'
             }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
@@ -139,38 +184,96 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             </svg>
             Baixando em segundo plano...
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={onInstall}
-            disabled={isInstalling}
+        ) : scheduled ? (
+          <div
             style={{
-              padding: '6px 16px',
-              fontSize: 13,
-              fontWeight: 600,
-              borderRadius: 6,
-              border: 'none',
-              backgroundColor: 'var(--accent, #4285f4)',
-              color: '#ffffff',
-              cursor: isInstalling ? 'wait' : 'pointer',
               display: 'flex',
               alignItems: 'center',
-              gap: 6,
-              transition: 'opacity 0.15s',
-              opacity: isInstalling ? 0.7 : 1
+              gap: 8,
+              padding: '6px 14px',
+              fontSize: 12,
+              fontWeight: 500,
+              color: 'var(--accent)'
             }}
           >
-            {isInstalling ? (
-              <>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
-                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                </svg>
-                Atualizando...
-              </>
-            ) : (
-              'Atualizar agora'
-            )}
-          </button>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+            Instalação agendada ao sair
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={handleScheduleInstall}
+              disabled={actionsDisabled}
+              title="Aplicar a atualização quando o aplicativo for fechado"
+              style={{
+                padding: '6px 14px',
+                fontSize: 13,
+                fontWeight: 500,
+                borderRadius: 6,
+                border: '1px solid var(--border-subtle, #3c4043)',
+                backgroundColor: 'transparent',
+                color: 'var(--text-secondary, #9aa0a6)',
+                cursor: actionsDisabled ? 'not-allowed' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                transition: 'background-color 0.15s',
+                opacity: actionsDisabled ? 0.7 : 1
+              }}
+            >
+              {isScheduling ? (
+                <>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
+                    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                  </svg>
+                  Agendando...
+                </>
+              ) : (
+                'Instalar ao sair'
+              )}
+            </button>
+            <span
+              style={{ display: 'inline-flex' }}
+              title={isStreaming ? 'Aguarde o turno terminar para atualizar.' : undefined}
+            >
+              <button
+                type="button"
+                onClick={onInstall}
+                disabled={isInstalling || isStreaming}
+                title={isStreaming ? 'Aguarde o turno terminar para atualizar.' : undefined}
+                style={{
+                  padding: '6px 16px',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  borderRadius: 6,
+                  border: 'none',
+                  backgroundColor: 'var(--accent)',
+                  color: '#ffffff',
+                  cursor: isInstalling ? 'wait' : isStreaming ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  transition: 'opacity 0.15s',
+                  opacity: isInstalling ? 0.7 : isStreaming ? 0.55 : 1
+                }}
+              >
+                {isInstalling ? (
+                  <>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
+                      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                    </svg>
+                    Atualizando...
+                  </>
+                ) : (
+                  'Atualizar agora'
+                )}
+              </button>
+            </span>
+          </>
         )}
       </div>
     </div>

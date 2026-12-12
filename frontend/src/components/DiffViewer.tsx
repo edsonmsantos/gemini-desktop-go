@@ -86,6 +86,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   return (
     <div
+      className="selectable"
       style={{
         borderRadius: 8,
         border: '1px solid var(--border-subtle)',
@@ -133,15 +134,15 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             const isRemove = line.type === 'remove'
 
             const bg = isAdd
-              ? 'rgba(52, 168, 83, 0.15)'
+              ? 'var(--diff-add-bg)'
               : isRemove
-              ? 'rgba(234, 67, 53, 0.15)'
+              ? 'var(--diff-del-bg)'
               : 'transparent'
 
             const textColor = isAdd
-              ? '#81c995'
+              ? 'var(--diff-add-text)'
               : isRemove
-              ? '#f28b82'
+              ? 'var(--diff-del-text)'
               : 'var(--text-primary)'
 
             const prefix = isAdd ? '+' : isRemove ? '-' : ' '

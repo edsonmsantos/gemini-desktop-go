@@ -92,6 +92,10 @@ type TelegramConfig struct {
 	BotToken             string `json:"botToken,omitempty"`
 	DefaultCWD           string `json:"defaultCwd,omitempty"`
 	DefaultExecutionMode string `json:"defaultExecutionMode,omitempty"`
+	// ModelID é o modelo padrão dos turnos do bot. Vazio usa o modelo do
+	// motor ativo (Engine.DefaultModel) e, por fim, o padrão do catálogo.
+	// Cada chat pode sobrescrever via /modelo.
+	ModelID string `json:"modelId,omitempty"`
 }
 
 // GetTelegramExecutionMode retorna o modo de execução padrão das sessões do bot.

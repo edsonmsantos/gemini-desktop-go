@@ -3,6 +3,7 @@ import { MicIcon, PlusIcon, SendIcon, StopIcon, FileIcon, CloseIcon, ZapIcon, Sp
 import { ModelSelect } from './ModelSelect'
 import { ModeSelect } from './ModeSelect'
 import { ContextMeter } from './ContextMeter'
+import { PlanUsagePill } from './PlanUsagePill'
 import { ContextUsage, Model, ModesInfo, SavedPrompt, Skill } from '../types'
 import { uploadAttachment, pasteClipboardImage } from '../api'
 import { selectFilesViaWails, fetchSkills, fetchSavedPrompts } from '../api'
@@ -39,7 +40,12 @@ interface PromptBarProps {
   reasoningEffort?: string
   onSelectReasoningEffort?: (effort: string) => void
   conversationId?: string
+  /** Exibe o consumo do plano; usado apenas dentro de uma conversa ativa. */
+  showPlanUsage?: boolean
 }
+
+// Voz não implementada: botão oculto até existir a feature.
+const VOICE_ENABLED = false
 
 function getBasename(path: string): string {
   const parts = path.split(/[/\\]/)
@@ -168,7 +174,8 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
   uiMode = 'simple',
   reasoningEffort = 'high',
   onSelectReasoningEffort,
-  conversationId
+  conversationId,
+  showPlanUsage = false
 }) => {
   const [prompt, setPrompt] = useState<string>('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -666,13 +673,13 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
-        maxWidth: 780,
+        maxWidth: 812,
         margin: '0 auto',
         backgroundColor: 'var(--bg-prompt)',
         border: dragging ? '2px dashed var(--accent-blue)' : '1px solid var(--border-card)',
-        borderRadius: 24,
+        borderRadius: 'var(--radius-xl)',
         boxShadow: 'var(--shadow-prompt)',
-        padding: dragging ? '9px 13px 7px 13px' : '10px 14px 8px 14px',
+        padding: '10px 14px 8px 14px',
         transition: 'border-color 0.2s, box-shadow 0.2s',
         '--wails-drop-target': 'drop'
       } as React.CSSProperties}
@@ -1139,8 +1146,8 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
                 alignItems: 'center',
                 gap: 5,
                 padding: '0 10px',
-                height: 26,
-                borderRadius: 12,
+                height: 28,
+                borderRadius: 'var(--radius-md)',
                 border: planActive ? '1px solid var(--accent-blue)' : '1px solid var(--border-card)',
                 backgroundColor: planActive ? 'rgba(66, 133, 244, 0.16)' : 'var(--bg-pill)',
                 color: planActive ? 'var(--accent-blue)' : 'var(--text-secondary)',
@@ -1160,9 +1167,9 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
               onChange={(e) => onSelectReasoningEffort(e.target.value)}
               title="Esforço de raciocínio (Thinking)"
               style={{
-                height: 26,
+                height: 28,
                 padding: '0 8px',
-                borderRadius: 12,
+                borderRadius: 'var(--radius-md)',
                 border: '1px solid var(--border-card)',
                 backgroundColor: 'var(--bg-pill)',
                 color: 'var(--text-secondary)',
@@ -1185,26 +1192,29 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
               disabled={isStreaming}
             />
           )}
+          {showPlanUsage && <PlanUsagePill isStreaming={isStreaming} />}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* Microfone desabilitado */}
-          <button
-            type="button"
-            disabled
-            title="Entrada por voz (em breve)"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 34,
-              height: 34,
-              borderRadius: '50%',
-              color: 'var(--text-disabled)'
-            }}
-          >
-            <MicIcon size={18} />
-          </button>
+          {/* Voz não implementada: botão oculto até existir a feature. */}
+          {VOICE_ENABLED && (
+            <button
+              type="button"
+              disabled
+              title="Entrada por voz (em breve)"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
+                color: 'var(--text-disabled)'
+              }}
+            >
+              <MicIcon size={18} />
+            </button>
+          )}
 
           {/* Botão de Enviar ou Parar */}
           {isStreaming ? (
@@ -1216,8 +1226,8 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: 34,
-                height: 34,
+                width: 32,
+                height: 32,
                 borderRadius: '50%',
                 backgroundColor: 'var(--status-failed)',
                 color: '#ffffff',
@@ -1236,8 +1246,8 @@ export const PromptBar: React.FC<PromptBarProps> = React.memo(({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: 34,
-                height: 34,
+                width: 32,
+                height: 32,
                 borderRadius: '50%',
                 backgroundColor: canSend ? 'var(--accent-blue)' : 'var(--bg-pill)',
                 color: canSend ? '#ffffff' : 'var(--text-disabled)',

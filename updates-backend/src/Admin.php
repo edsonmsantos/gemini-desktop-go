@@ -183,6 +183,28 @@ if ($method === 'GET' && $path === '/admin/accounts') {
     exit;
 }
 
+// POST /admin/accounts/plans — modelo padrão por plano (free/essencial/pro)
+if ($method === 'POST' && $path === '/admin/accounts/plans') {
+    requireLogin();
+    verifyCsrf();
+    require_once __DIR__ . '/License.php';
+    require_once __DIR__ . '/OmniRouteClient.php';
+    require_once __DIR__ . '/LlmAccount.php';
+
+    foreach (['free', 'essencial', 'pro'] as $planSlug) {
+        // Valor inválido é ignorado em silêncio: o formulário é operacional e
+        // não vale abortar o salvamento dos outros planos por causa de um campo.
+        $model = (string)preg_replace('/[\x00-\x1F\x7F]/', '', trim((string)($_POST['model_' . $planSlug] ?? '')));
+        $model = trim($model);
+        if ($model === '' || strlen($model) > 120) {
+            continue;
+        }
+        $db->setLlmPlanDefaultModel($planSlug, $model);
+    }
+    flashSet('Modelos padrão atualizados.');
+    adminRedirect('/admin/accounts');
+}
+
 // POST /admin/accounts/{id}/plan — troca o plano e reaplica o limite
 if ($method === 'POST' && preg_match('#^/admin/accounts/(\d+)/plan$#', $path, $m)) {
     requireLogin();
@@ -1164,6 +1186,28 @@ function renderAccounts(Db $db, array $config, int $days, string $flash): void
               . e(implode(', ', $combos)) . '</span>'
             : '')
         . '</div>';
+
+    // Modelo padrão por plano — entregue ao cliente que usa Tokens Stivetec e
+    // ainda não escolheu modelo. A escolha local do usuário tem prioridade.
+    echo '<div class="card" style="padding:12px 16px;margin:0 0 18px">'
+        . '<strong>Modelo padrão por plano</strong>'
+        . '<div class="sub" style="margin-top:4px">Usado quando o cliente ainda não escolheu um modelo; '
+        . 'a escolha do usuário no app sempre prevalece.</div>'
+        . '<form method="post" action="/admin/accounts/plans">'
+        . '<input type="hidden" name="csrf" value="' . e((string)$_SESSION['csrf']) . '">'
+        . '<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:10px">';
+    foreach (['free', 'essencial', 'pro'] as $planSlug) {
+        echo '<div style="flex:1;min-width:200px">'
+            . '<label for="mdl_' . e($planSlug) . '">' . e($planSlug) . '</label>'
+            . '<input id="mdl_' . e($planSlug) . '" type="text" name="model_' . e($planSlug) . '"'
+            . ' value="' . e($accounts->defaultModelForPlan($planSlug)) . '" maxlength="120"'
+            . ' placeholder="ex.: deepseek/deepseek-flash">'
+            . '</div>';
+    }
+    echo '</div>'
+        . '<div class="row" style="margin-top:12px">'
+        . '<button class="btn" type="submit">Salvar</button>'
+        . '</div></form></div>';
 
     // Cartões
     echo '<div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:18px">';

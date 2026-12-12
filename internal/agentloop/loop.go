@@ -44,6 +44,11 @@ type Config struct {
 	OnMessage        func(llm.Message)
 	OnReplaceHistory func([]llm.Message)
 	OnTokenSnapshot  func(tokenmeter.Snapshot)
+	// OnEvent é chamado no ponto de emissão, ANTES de o evento entrar no
+	// eventCh. Usado pelo servidor para registrar o evento no journal do turno
+	// (write-as-you-receive), de forma que um crash no meio do turno não perca
+	// o que ainda estava na fila em memória.
+	OnEvent func(acp.Event)
 }
 
 // Result resume a execução de um turno completo.
@@ -96,6 +101,10 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, eventCh chan<- 
 		}
 		ev.SessionID = cfg.SessionID
 		ev.ConversationID = cfg.ConversationID
+		// Registro no journal do turno: primeiro o disco, depois a fila.
+		if cfg.OnEvent != nil {
+			cfg.OnEvent(ev)
+		}
 		select {
 		case eventCh <- ev:
 		case <-ctx.Done():

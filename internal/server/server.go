@@ -185,6 +185,9 @@ type Server struct {
 	// Cliente do modo "Tokens Stivetec" (credencial provisionada pelo backend).
 	stivetecMu     sync.Mutex
 	stivetecClient *llmcred.Client
+	// defaultEngineMu serializa a aplicação do motor padrão automático
+	// (licença com Tokens Stivetec), que roda em vários pontos do startup.
+	defaultEngineMu    sync.Mutex
 	engineAPIKey       string
 	engineDefaultModel string
 	reasoningEffort    string
@@ -1455,6 +1458,9 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// A conversa se foi: os journals de turno dela também (não são recuperáveis).
+	_ = RemoveTurnJournalsForConversation(id)
+
 	s.convMu.Lock()
 	if sid, ok := s.convSessions[id]; ok {
 		delete(s.sessConvs, sid)
@@ -1863,6 +1869,29 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 		}
 	}
 
+	// Journal do turno: registra cada evento em disco conforme chega, para a
+	// recuperação conseguir fechar o turno se o app morrer no meio. Nunca falha
+	// o turno — sem journal, o comportamento é o de antes.
+	var journal *TurnJournal
+	if persist {
+		engineName := "acp"
+		if isNative {
+			engineName = "native"
+		}
+		if j, err := NewTurnJournal(id, engineName); err == nil {
+			journal = j
+		} else {
+			log.Printf("[journal] falha ao abrir journal do turno: %v", err)
+		}
+	}
+	// Fecha o journal nos pontos terminais (Finish é idempotente: chamar mais de
+	// uma vez é seguro e o primeiro motivo vence).
+	finishJournal := func(reason string) {
+		if journal != nil {
+			journal.Finish(reason)
+		}
+	}
+
 	// consumerDone fecha quando o consumidor de eventos terminou de processar
 	// (incluindo o broadcast do turn_done). O encadeamento do steering espera
 	// isso para não esvaziar a fila antes de o turn_done ser publicado — senão
@@ -1871,6 +1900,26 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 
 	go func() {
 		defer close(consumerDone)
+		// Panic aqui CRASHAVA o processo (goroutine própria, sem o recover do
+		// net/http). Agora é logado, o turno é marcado como interrompido no
+		// store e o journal é fechado com motivo "panic". Não re-panica: os
+		// defers registrados antes (close do consumerDone) precisam rodar.
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[journal] pânico no consumidor de eventos do turno %s: %v", id, r)
+				if persist && s.store != nil {
+					s.markTurnInterruptedForConversation(id)
+				}
+				finishJournal("panic")
+				// Ninguém mais lê o canal: drena até o produtor fechá-lo, senão
+				// o turno ficaria bloqueado escrevendo no eventCh (e segurando o
+				// lock da conversa) até o timeout.
+				go func() {
+					for range eventCh {
+					}
+				}()
+			}
+		}()
 		for ev := range eventCh {
 			ev.ConversationID = id
 
@@ -1988,6 +2037,7 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 				if ev.TurnDone != nil {
 					stopReason = ev.TurnDone.StopReason
 					terminalEmitted = true
+					finishJournal(stopReason)
 					if persist {
 						_ = s.store.UpdateAssistantTurnDone(id, ev.TurnDone.StopReason)
 					}
@@ -2005,6 +2055,9 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 				if ev.Error != nil {
 					lastErr = ev.Error.Msg
 					terminalEmitted = true
+					// O erro é terminal e a rede de segurança abaixo é pulada
+					// (terminalEmitted=true): fecha o journal aqui.
+					finishJournal("error")
 					saveMsg(&store.Message{
 						ConversationID: id,
 						Role:           "error",
@@ -2028,6 +2081,7 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 			if stopReason == "" {
 				stopReason = "end_turn"
 			}
+			finishJournal(stopReason)
 			s.Broadcast(acp.Event{
 				Type:           "turn_done",
 				SessionID:      sessID,
@@ -2093,7 +2147,7 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 			if conv == nil {
 				conv = &store.Conversation{ID: id, CWD: s.defaultCWD, ACPSessionID: sessID}
 			}
-			s.runNativeTurn(ctx, conv, sessID, "", contentBlocks, eventCh, obs)
+			s.runNativeTurn(ctx, conv, sessID, "", contentBlocks, eventCh, obs, journal)
 			// Fecha o canal para o consumidor drenar e publicar o turn_done (com
 			// queuePending correto). Só depois a fila é consumida, para a UI não
 			// receber queuePending=false e apagar o indicador de trabalho.
@@ -2103,6 +2157,12 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 			return
 		}
 
+		// Modo ACP: o journal é alimentado no ponto de emissão do cliente
+		// (emitEvent), antes de o evento entrar na fila da sessão.
+		if journal != nil {
+			s.client.SetEventRecorder(sessID, journalEventSink{j: journal})
+			defer s.client.SetEventRecorder(sessID, nil)
+		}
 		if err := s.client.PromptSessionWithContent(ctx, sessID, contentBlocks, eventCh); err != nil {
 			log.Printf("[conversation prompt error] %v", err)
 		}
@@ -2112,6 +2172,17 @@ func (s *Server) startTurnWithObserver(id, sessID string, contentBlocks []interf
 		<-consumerDone
 		s.runQueuedSteer(id)
 	}()
+}
+
+// journalEventSink adapta o journal do turno à interface acp.EventRecorder
+// (o pacote acp não pode importar server). É seguro com journal nil.
+type journalEventSink struct{ j *TurnJournal }
+
+// RecordEvent registra o evento no journal do turno, se houver um aberto.
+func (s journalEventSink) RecordEvent(ev acp.Event) {
+	if s.j != nil {
+		s.j.Record(ev)
+	}
 }
 
 // snippetOf resume um texto para corpo de notificação (primeiras ~80 runas)

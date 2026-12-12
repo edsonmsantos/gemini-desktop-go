@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { ExecutionMode, TelegramStatus } from '../types'
+import { ExecutionMode, Model, TelegramStatus } from '../types'
 import {
   cleanupTelegramAttachments,
   deleteTelegramChat,
+  fetchModels,
   fetchTelegramStatus,
   generateTelegramPairingCode,
   testTelegramChat,
@@ -29,6 +30,8 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({ defaultCwd = '' 
   const [tokenInput, setTokenInput] = useState('')
   const [cwdInput, setCwdInput] = useState(defaultCwd)
   const [execMode, setExecMode] = useState<ExecutionMode>('ask')
+  const [defaultModelValue, setDefaultModelValue] = useState('')
+  const [models, setModels] = useState<Model[]>([])
   const [testingChatId, setTestingChatId] = useState<number | null>(null)
   const [savingChatId, setSavingChatId] = useState<number | null>(null)
   const [cleaningAttachments, setCleaningAttachments] = useState(false)
@@ -39,6 +42,7 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({ defaultCwd = '' 
     setEnabled(st.enabled)
     setCwdInput(st.defaultCwd || defaultCwd)
     setExecMode(st.defaultExecutionMode || 'ask')
+    setDefaultModelValue(st.defaultModel || '')
     setChatCwdDrafts((prev) => {
       const next: Record<number, string> = { ...prev }
       for (const c of st.chats || []) {
@@ -65,6 +69,7 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({ defaultCwd = '' 
 
   useEffect(() => {
     void loadStatus()
+    void fetchModels().then(setModels).catch(() => setModels([]))
     const unsub = wsManager.subscribe((ev) => {
       if (ev.type === 'telegram_status' && ev.telegram) {
         syncFromStatus(ev.telegram)
@@ -82,7 +87,8 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({ defaultCwd = '' 
         enabled,
         botToken: tokenInput.trim() || undefined,
         defaultCwd: cwdInput.trim(),
-        defaultExecutionMode: execMode
+        defaultExecutionMode: execMode,
+        modelId: defaultModelValue
       })
       setTokenInput('')
       syncFromStatus(next)
@@ -402,6 +408,36 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({ defaultCwd = '' 
               <option value="total">total (auto-aprovar)</option>
             </select>
           </div>
+        </div>
+
+        <div>
+          <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
+            Modelo padrão do bot
+          </label>
+          <select
+            value={defaultModelValue}
+            onChange={(e) => setDefaultModelValue(e.target.value)}
+            style={{
+              width: '100%',
+              padding: '7px 10px',
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              backgroundColor: 'var(--bg-app)',
+              color: 'var(--text-primary)',
+              fontSize: 12
+            }}
+          >
+            <option value="">Padrão do provedor ativo</option>
+            {defaultModelValue && !models.some((m) => m.id === defaultModelValue) && (
+              <option value={defaultModelValue}>{defaultModelValue} (indisponível)</option>
+            )}
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>{m.name || m.id}</option>
+            ))}
+          </select>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginTop: 4, lineHeight: 1.35 }}>
+            Usado nos turnos do Telegram quando o chat não escolheu um modelo com /modelo. Vazio segue o modelo do motor ativo.
+          </span>
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

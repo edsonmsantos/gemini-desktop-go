@@ -143,6 +143,10 @@ check "lista combos" "$(contains "$PAGE" "stv/eco")" "ok"
 check "não mostra chave em claro" "$( [ "$(echo "$PAGE" | grep -c 'sk-x')" = "0" ] && echo ok || echo fail )" "ok"
 check "tem formulário de plano" "$(contains "$PAGE" "accounts/1/plan")" "ok"
 check "tem formulário de sync" "$(contains "$PAGE" "accounts/1/sync")" "ok"
+check "tem formulário de modelo padrão por plano" "$(contains "$PAGE" "accounts/plans")" "ok"
+check "campos de modelo por plano (free/essencial/pro)" \
+  "$(contains "$PAGE" 'name="model_free"' | grep -q ok && contains "$PAGE" 'name="model_essencial"' | grep -q ok && contains "$PAGE" 'name="model_pro"' | grep -q ok && echo ok || echo fail)" "ok"
+check "modelo padrão pré-preenchido (hardcoded)" "$(contains "$PAGE" 'deepseek/deepseek-flash')" "ok"
 
 check "lista plano essencial no painel" "$(contains "$PAGE" "value=\"essencial\"")" "ok"
 
@@ -192,6 +196,49 @@ $u = $db->llmUsageMonth(1);
 echo (int)$u["input_tokens"];
 ')
 check "tokens preservados após sync" "$TOK" "14000"
+
+echo "=== modelo padrão por plano ==="
+CODE=$(curl -s -b "$JAR" -o /dev/null -w '%{http_code}' -X POST "$API/admin/accounts/plans" \
+  --data-urlencode "csrf=$CSRF" \
+  --data-urlencode "model_free=deepseek/deepseek-flash" \
+  --data-urlencode "model_essencial=deepseek/deepseek-v4-mini" \
+  --data-urlencode "model_pro=deepseek/deepseek-v4-pro")
+check "POST modelos por plano aceito" "$CODE" "303"
+
+MODEL_ESS=$(php -r '
+require "'"$TMP"'/src/Db.php";
+$db = new GeminiUpdates\Db("'"$TMP"'/data/t.db");
+$s = $db->llmPlanSettings();
+echo $s["essencial"] ?? "";
+')
+check "modelo essencial persistido no banco" "$MODEL_ESS" "deepseek/deepseek-v4-mini"
+
+MODEL_PRO=$(php -r '
+require "'"$TMP"'/src/Db.php";
+$db = new GeminiUpdates\Db("'"$TMP"'/data/t.db");
+$s = $db->llmPlanSettings();
+echo $s["pro"] ?? "";
+')
+check "modelo pro persistido no banco" "$MODEL_PRO" "deepseek/deepseek-v4-pro"
+
+PAGE2=$(curl -s -b "$JAR" "$API/admin/accounts")
+check "flash de modelos atualizados" "$(contains "$PAGE2" "Modelos padrão atualizados.")" "ok"
+check "valor salvo aparece no formulário" "$(contains "$PAGE2" 'value="deepseek/deepseek-v4-mini"')" "ok"
+
+# Valor inválido (longo demais) é ignorado em silêncio: o valor anterior é mantido.
+LONGO=$(printf 'a%.0s' $(seq 1 130))
+CODE=$(curl -s -b "$JAR" -o /dev/null -w '%{http_code}' -X POST "$API/admin/accounts/plans" \
+  --data-urlencode "csrf=$CSRF" \
+  --data-urlencode "model_essencial=$LONGO" \
+  --data-urlencode "model_free=")
+check "POST com valores inválidos aceito" "$CODE" "303"
+MODEL_ESS2=$(php -r '
+require "'"$TMP"'/src/Db.php";
+$db = new GeminiUpdates\Db("'"$TMP"'/data/t.db");
+$s = $db->llmPlanSettings();
+echo $s["essencial"] ?? "";
+')
+check "valor inválido não sobrescreve o salvo" "$MODEL_ESS2" "deepseek/deepseek-v4-mini"
 
 echo "=== CSRF obrigatório ==="
 CODE=$(curl -s -b "$JAR" -o /dev/null -w '%{http_code}' -X POST "$API/admin/accounts/1/plan" \

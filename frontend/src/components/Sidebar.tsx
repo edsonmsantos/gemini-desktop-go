@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
-import { FolderIcon, GeminiSparkle, MoreVerticalIcon, PenIcon, SearchIcon, SidebarCollapseIcon, SpinnerIcon, TrashIcon } from './icons'
+import { FolderIcon, GeminiSparkle, MoreVerticalIcon, PenIcon, SearchIcon, SidebarCollapseIcon, SpinnerIcon, TrashIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from './icons'
 import { WorkspaceList } from './WorkspaceList'
 import { AgentFooter } from './AgentFooter'
 import { AgentInfo, AgentAuthStatus, Conversation, SettingsTab, Workspace } from '../types'
@@ -364,7 +364,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 backgroundColor: 'var(--bg-app)',
                 color: 'var(--text-primary)',
                 border: '1px solid var(--border-focus)',
-                boxShadow: '0 0 0 1px var(--border-focus)'
+                boxShadow: '0 0 0 3px rgba(66,133,244,0.2)'
               }}
             />
           </div>
@@ -456,7 +456,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 )}
 
-                {/* Botão Mover para pasta "📁→" */}
+                {/* Botão Mover para pasta */}
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
@@ -489,7 +489,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }
                   }}
                 >
-                  📁→
+                  <FolderIcon size={13} />
                 </button>
 
                 {/* Botão ⋮ */}
@@ -587,8 +587,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         e.currentTarget.style.backgroundColor = 'transparent'
                       }}
                     >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        📁 {fName}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <FolderIcon size={12} /> {fName}
                       </span>
                       {isCurrent && <span style={{ fontSize: 10 }}>atual</span>}
                     </button>
@@ -1034,9 +1034,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {filterText && (
               <button
                 onClick={() => setFilterText('')}
-                style={{ fontSize: 11, color: 'var(--text-muted)' }}
+                title="Limpar busca"
+                style={{ display: 'inline-flex', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)' }}
               >
-                ✕
+                <CloseIcon size={12} />
               </button>
             )}
           </div>
@@ -1060,8 +1061,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }}
         >
           <span>{toastMessage}</span>
-          <button onClick={() => setToastMessage(null)} style={{ fontSize: 11, color: 'inherit' }}>
-            ✕
+          <button
+            onClick={() => setToastMessage(null)}
+            title="Fechar aviso"
+            style={{ display: 'inline-flex', alignItems: 'center', fontSize: 11, color: 'inherit' }}
+          >
+            <CloseIcon size={12} />
           </button>
         </div>
       )}
@@ -1154,11 +1159,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           whiteSpace: 'nowrap'
                         }}
                       >
-                        <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>
-                          {isFolderCollapsed ? '▶' : '▼'}
+                        <span style={{ display: 'flex', alignItems: 'center', color: 'var(--text-muted)' }}>
+                          {isFolderCollapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
                         </span>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          📁 {folderName} ({allFolderConvs.length})
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <FolderIcon size={12} /> {folderName} ({allFolderConvs.length})
                         </span>
                       </button>
 
@@ -1431,7 +1436,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               e.currentTarget.style.backgroundColor = 'transparent'
             }}
           >
-            <span style={{ fontSize: 13 }}>📁→</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+              <FolderIcon size={14} />
+            </span>
             <span>Mover para pasta</span>
           </button>
 

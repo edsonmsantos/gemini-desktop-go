@@ -10,6 +10,10 @@ export function CheckForUpdateNow() {
   return window['go']['main']['App']['CheckForUpdateNow']();
 }
 
+export function CheckForUpdateOnFocus() {
+  return window['go']['main']['App']['CheckForUpdateOnFocus']();
+}
+
 export function GetConfig() {
   return window['go']['main']['App']['GetConfig']();
 }
@@ -40,6 +44,10 @@ export function RevealLogsFolder() {
 
 export function SavePdfDialog(arg1, arg2) {
   return window['go']['main']['App']['SavePdfDialog'](arg1, arg2);
+}
+
+export function ScheduleInstallOnQuit() {
+  return window['go']['main']['App']['ScheduleInstallOnQuit']();
 }
 
 export function SelectDirectory() {

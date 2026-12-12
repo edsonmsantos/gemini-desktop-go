@@ -751,3 +751,64 @@ func TestBot_QueueReplyCommandsAndBrowserApproval(t *testing.T) {
 		t.Fatalf("esperava resposta editada via editMessageText, obteve %v", edited)
 	}
 }
+
+func TestBot_DefaultModelAppliedWhenChatHasNone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"result": User{ID: 1, IsBot: true, FirstName: "Bot", Username: "bot_test"},
+			})
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"), strings.HasSuffix(r.URL.Path, "/sendMessageReturningID"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": Message{MessageID: 10}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true})
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.NewStore(filepath.Join(t.TempDir(), "tg.db"))
+	if err != nil {
+		t.Fatalf("store falhou: %v", err)
+	}
+	defer st.Close()
+	if err := st.UpsertTelegramChat(&store.TelegramChat{
+		ChatID:        4242,
+		FirstName:     "Edson",
+		ExecutionMode: "ask",
+	}); err != nil {
+		t.Fatalf("upsert chat falhou: %v", err)
+	}
+
+	backend := &fakeBackend{}
+	bot := NewBot(st, backend, srv.URL)
+	bot.mu.Lock()
+	bot.enabled = true
+	bot.defaultModel = "stv/pro"
+	bot.mu.Unlock()
+	client := NewClient("TOK", srv.URL)
+
+	bot.handleUpdate(context.Background(), client, Update{
+		UpdateID: 1,
+		Message:  &Message{Chat: Chat{ID: 4242}, Text: "oi"},
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		backend.mu.Lock()
+		got := backend.lastModelID
+		backend.mu.Unlock()
+		if got != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	backend.mu.Lock()
+	got := backend.lastModelID
+	backend.mu.Unlock()
+	if got != "stv/pro" {
+		t.Fatalf("esperava modelo padrão do bot (stv/pro) no turno, obteve %q", got)
+	}
+}

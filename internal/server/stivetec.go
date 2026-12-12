@@ -120,6 +120,56 @@ func (s *Server) IsStivetecEngine() bool {
 	return prov == engineProviderStivetec
 }
 
+// EnsureDefaultEngineForLicense define native:stivetec como motor padrão quando
+// a licença tem Tokens Stivetec e o usuário ainda não escolheu nenhum motor
+// (Engine.Type vazio, típico de instalação nova). É idempotente e silenciosa:
+// qualquer falha (sem licença, backend fora, config ilegível) apenas mantém o
+// comportamento atual, e a escolha explícita do usuário nunca é sobrescrita.
+func (s *Server) EnsureDefaultEngineForLicense(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.defaultEngineMu.Lock()
+	defer s.defaultEngineMu.Unlock()
+
+	cfgPath := s.resolvedConfigPath()
+	cfg, err := config.LoadOrInit(cfgPath)
+	if err != nil || cfg == nil {
+		return
+	}
+	if strings.TrimSpace(cfg.Engine.Type) != "" {
+		// O usuário já escolheu um motor: não mexemos.
+		return
+	}
+
+	cred, err := s.stivetecCredential(ctx, false)
+	if err != nil {
+		log.Printf("[engine] licença sem Tokens Stivetec disponíveis: %v", err)
+		return
+	}
+	if cred == nil {
+		return
+	}
+
+	cfg.Engine.Type = "native"
+	cfg.Engine.Provider = engineProviderStivetec
+	model := strings.TrimSpace(cred.DefaultModel)
+	if model != "" {
+		cfg.Engine.DefaultModel = model
+	}
+
+	if err := cfg.Save(cfgPath); err != nil {
+		log.Printf("[engine] falha ao salvar motor padrão: %v", err)
+		return
+	}
+	s.ConfigureEngine(cfg)
+
+	log.Printf("[engine] licença com Tokens Stivetec detectada: motor padrão definido para native:%s (modelo %s)", engineProviderStivetec, model)
+
+	s.BroadcastModelsUpdated(s.ActiveModels(ctx))
+	s.broadcastJSON(map[string]any{"type": "engines_updated"})
+}
+
 // GET /api/stivetec/status — plano, consumo e disponibilidade para a UI.
 func (s *Server) handleStivetecStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -142,20 +192,22 @@ func (s *Server) handleStivetecStatus(w http.ResponseWriter, r *http.Request) {
 	if uerr != nil {
 		// Credencial ok, consumo indisponível: não invalida o modo.
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"active":    s.IsStivetecEngine(),
-			"available": true,
-			"plan":      cred.Plan,
-			"usage":     cred.Usage,
-			"error":     "consumo indisponível: " + uerr.Error(),
+			"active":       s.IsStivetecEngine(),
+			"available":    true,
+			"plan":         cred.Plan,
+			"defaultModel": cred.DefaultModel,
+			"usage":        cred.Usage,
+			"error":        "consumo indisponível: " + uerr.Error(),
 		})
 		return
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"active":    s.IsStivetecEngine(),
-		"available": true,
-		"plan":      cred.Plan,
-		"usage":     usage,
+		"active":       s.IsStivetecEngine(),
+		"available":    true,
+		"plan":         cred.Plan,
+		"defaultModel": cred.DefaultModel,
+		"usage":        usage,
 	})
 }
 
@@ -176,9 +228,10 @@ func (s *Server) handleStivetecSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":    true,
-		"plan":  cred.Plan,
-		"combo": cred.Combo,
+		"ok":           true,
+		"plan":         cred.Plan,
+		"combo":        cred.Combo,
+		"defaultModel": cred.DefaultModel,
 	})
 }
 

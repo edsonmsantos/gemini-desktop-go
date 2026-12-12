@@ -464,8 +464,17 @@ func (s *Store) AppendOrUpdateChunk(convID string, role string, chunkText string
 	_ = s.db.QueryRow(`SELECT MAX(seq) FROM messages WHERE conversation_id = ?`, convID).Scan(&maxSeq)
 	nextSeq := int(maxSeq.Int64) + 1
 
+	// Linha assistant criada por streaming nasce marcada como "em voo"
+	// (meta.streaming). UpdateAssistantTurnDone remove a chave ao fechar o
+	// turno; se o processo morrer no meio, a marca permite identificar o turno
+	// interrompido na recuperação.
+	metaStr := ""
+	if role == "assistant" {
+		metaStr = `{"streaming":true}`
+	}
+
 	res, err := s.db.Exec(`INSERT INTO messages (conversation_id, seq, role, content, meta, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, convID, nextSeq, role, chunkText, "", now)
+		VALUES (?, ?, ?, ?, ?, ?)`, convID, nextSeq, role, chunkText, metaStr, now)
 	if err != nil {
 		return nil, err
 	}
@@ -478,6 +487,7 @@ func (s *Store) AppendOrUpdateChunk(convID string, role string, chunkText string
 		Seq:            nextSeq,
 		Role:           role,
 		Content:        chunkText,
+		Meta:           metaStr,
 		CreatedAt:      now,
 	}, nil
 }
@@ -626,10 +636,179 @@ func (s *Store) UpdateAssistantTurnDone(convID string, stopReason string) error 
 		_ = json.Unmarshal([]byte(metaStr), &metaMap)
 	}
 	metaMap["stopReason"] = stopReason
+	// O turno deixou de estar em andamento: a marca de "streaming" não vale mais
+	delete(metaMap, "streaming")
 
 	newMetaBytes, _ := json.Marshal(metaMap)
 	_, err = s.db.Exec(`UPDATE messages SET meta = ? WHERE id = ?`, string(newMetaBytes), id)
 	return err
+}
+
+// OpenMessageRow é uma linha de mensagem lida por inteiro (sem carregar
+// histórico), usada na recuperação de turnos interrompidos.
+type OpenMessageRow struct {
+	ID      int64
+	Seq     int
+	Content string
+	Meta    string
+}
+
+// BeginAssistantTurn insere linha assistant vazia com meta {"streaming":true}
+// no fim da conversa, marcando que um turno começou. O AppendOrUpdateChunk
+// existente concatena os chunks nessa mesma linha (mesmo role e sem stopReason).
+func (s *Store) BeginAssistantTurn(convID string) (*Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+
+	var maxSeq sql.NullInt64
+	_ = s.db.QueryRow(`SELECT MAX(seq) FROM messages WHERE conversation_id = ?`, convID).Scan(&maxSeq)
+	nextSeq := int(maxSeq.Int64) + 1
+
+	metaStr := `{"streaming":true}`
+
+	res, err := s.db.Exec(`INSERT INTO messages (conversation_id, seq, role, content, meta, created_at)
+		VALUES (?, ?, 'assistant', '', ?, ?)`, convID, nextSeq, metaStr, now)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	_, _ = s.db.Exec(`UPDATE conversations SET updated_at = ? WHERE id = ?`, now, convID)
+
+	return &Message{
+		ID:             id,
+		ConversationID: convID,
+		Seq:            nextSeq,
+		Role:           "assistant",
+		Content:        "",
+		Meta:           metaStr,
+		CreatedAt:      now,
+	}, nil
+}
+
+// LastOpenAssistant retorna a última mensagem assistant da conversa cujo meta
+// NÃO contém stopReason — ou seja, o turno em andamento. Retorna sql.ErrNoRows
+// quando a conversa não tem turno aberto. Metas que não são JSON válido (ex.:
+// meta "" gravada por versões antigas) contam como turno aberto.
+func (s *Store) LastOpenAssistant(convID string) (*OpenMessageRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var row OpenMessageRow
+	var content, meta sql.NullString
+	err := s.db.QueryRow(`SELECT id, seq, content, meta FROM messages
+		WHERE conversation_id = ? AND role = 'assistant'
+		  AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.stopReason') IS NULL ELSE 1 END
+		ORDER BY seq DESC LIMIT 1`, convID).Scan(&row.ID, &row.Seq, &content, &meta)
+	if err != nil {
+		return nil, err
+	}
+	row.Content = content.String
+	row.Meta = meta.String
+	return &row, nil
+}
+
+// LastMessageByRole retorna a última mensagem de um role na conversa
+// (sql.ErrNoRows quando não há nenhuma).
+func (s *Store) LastMessageByRole(convID, role string) (*OpenMessageRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var row OpenMessageRow
+	var content, meta sql.NullString
+	err := s.db.QueryRow(`SELECT id, seq, content, meta FROM messages
+		WHERE conversation_id = ? AND role = ?
+		ORDER BY seq DESC LIMIT 1`, convID, role).Scan(&row.ID, &row.Seq, &content, &meta)
+	if err != nil {
+		return nil, err
+	}
+	row.Content = content.String
+	row.Meta = meta.String
+	return &row, nil
+}
+
+// AppendToMessageID concatena texto na mensagem pelo ID (UPDATE content =
+// content || ?), atualizando created_at. Usado no replay de journals para
+// completar só o sufixo que faltou no conteúdo.
+func (s *Store) AppendToMessageID(id int64, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if text == "" {
+		return nil
+	}
+
+	now := time.Now().UnixMilli()
+	_, err := s.db.Exec(`UPDATE messages SET content = COALESCE(content, '') || ?, created_at = ? WHERE id = ?`, text, now, id)
+	return err
+}
+
+// MarkTurnInterruptedByID marca a mensagem como interrompida: remove a chave
+// "streaming" do meta, seta stopReason="interrupted" e interrupted=true,
+// preservando as demais chaves. Se a mensagem já tem stopReason, não faz nada
+// (recuperação idempotente).
+func (s *Store) MarkTurnInterruptedByID(id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var metaStr sql.NullString
+	err := s.db.QueryRow(`SELECT meta FROM messages WHERE id = ?`, id).Scan(&metaStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("mensagem %d não encontrada para marcar interrupção", id)
+	}
+	if err != nil {
+		return fmt.Errorf("falha ao consultar mensagem %d: %w", id, err)
+	}
+
+	metaMap := make(map[string]interface{})
+	if metaStr.Valid && metaStr.String != "" {
+		// meta corrompido não impede a marcação: recomeça de um mapa vazio
+		if err := json.Unmarshal([]byte(metaStr.String), &metaMap); err != nil {
+			metaMap = make(map[string]interface{})
+		}
+	}
+
+	// Turno já fechado: mantém o stopReason original
+	if _, ok := metaMap["stopReason"]; ok {
+		return nil
+	}
+
+	delete(metaMap, "streaming")
+	metaMap["stopReason"] = "interrupted"
+	metaMap["interrupted"] = true
+
+	newMetaBytes, err := json.Marshal(metaMap)
+	if err != nil {
+		return fmt.Errorf("falha ao serializar meta da mensagem %d: %w", id, err)
+	}
+
+	if _, err := s.db.Exec(`UPDATE messages SET meta = ? WHERE id = ?`, string(newMetaBytes), id); err != nil {
+		return fmt.Errorf("falha ao marcar mensagem %d como interrompida: %w", id, err)
+	}
+	return nil
+}
+
+// MarkPendingToolsInterrupted converte as tool_calls da conversa com status
+// "pending" ou "in_progress" para "interrupted" e retorna quantas mudaram.
+func (s *Store) MarkPendingToolsInterrupted(convID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UnixMilli()
+
+	// json_set preserva as demais chaves do meta (toolCallId, name, rawInput...)
+	res, err := s.db.Exec(`UPDATE messages SET meta = json_set(meta, '$.status', 'interrupted')
+		WHERE conversation_id = ? AND role = 'tool_call' AND json_valid(meta)
+		  AND json_extract(meta, '$.status') IN ('pending', 'in_progress')`, convID)
+	if err != nil {
+		return 0, fmt.Errorf("falha ao marcar tool calls pendentes como interrompidas: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		_, _ = s.db.Exec(`UPDATE conversations SET updated_at = ? WHERE id = ?`, now, convID)
+	}
+	return int(n), nil
 }
 
 // GetMessages retorna todo o histórico de mensagens ordenado por seq ASC

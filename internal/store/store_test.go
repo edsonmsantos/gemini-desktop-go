@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -475,5 +477,454 @@ func TestStore_AttachScreenshotToToolCall(t *testing.T) {
 	errInexistente := st.AttachScreenshotToToolCall(convID, "tc-inexistente", shotPath)
 	if errInexistente == nil {
 		t.Fatalf("esperava erro ao anexar screenshot em tool call inexistente, obteve nil")
+	}
+}
+
+// TestStore_BeginAssistantTurn_StreamingLifecycle cobre o ciclo do turno:
+// linha assistant vazia com streaming=true, concatenação dos chunks nela,
+// limpeza do streaming no turn_done e criação de nova linha no turno seguinte.
+func TestStore_BeginAssistantTurn_StreamingLifecycle(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "begin_turn.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+	defer st.Close()
+
+	convID := "conv-begin"
+	if err := st.CreateConversation(&Conversation{
+		ID: convID, Title: "Begin", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+	if err := st.AppendMessage(&Message{ConversationID: convID, Role: "user", Content: "oi", CreatedAt: 1}); err != nil {
+		t.Fatalf("falha ao inserir mensagem do usuário: %v", err)
+	}
+
+	// 1. Linha assistant vazia com streaming=true no fim da conversa
+	begin, err := st.BeginAssistantTurn(convID)
+	if err != nil {
+		t.Fatalf("falha ao iniciar turno: %v", err)
+	}
+	if begin.ID == 0 || begin.Seq != 2 || begin.Role != "assistant" || begin.Content != "" {
+		t.Fatalf("linha de turno inicial incorreta: %+v", begin)
+	}
+	var metaBegin map[string]interface{}
+	if err := json.Unmarshal([]byte(begin.Meta), &metaBegin); err != nil {
+		t.Fatalf("meta do turno inicial inválido: %v", err)
+	}
+	if metaBegin["streaming"] != true {
+		t.Fatalf("meta do turno inicial deveria ter streaming=true: %+v", metaBegin)
+	}
+
+	// 2. Chunk concatena NA MESMA linha (id/seq inalterados)
+	chunk, err := st.AppendOrUpdateChunk(convID, "assistant", "abc")
+	if err != nil {
+		t.Fatalf("falha ao concatenar chunk: %v", err)
+	}
+	if chunk.ID != begin.ID || chunk.Seq != begin.Seq {
+		t.Fatalf("chunk deveria concatenar na linha do turno (id %d/seq %d), obteve id %d/seq %d",
+			begin.ID, begin.Seq, chunk.ID, chunk.Seq)
+	}
+
+	msgs, _ := st.GetMessages(convID)
+	if len(msgs) != 2 {
+		t.Fatalf("esperava 2 mensagens (user + assistant), obteve %d", len(msgs))
+	}
+	if msgs[1].Content != "abc" {
+		t.Fatalf("conteúdo concatenado incorreto: %q", msgs[1].Content)
+	}
+	var metaChunk map[string]interface{}
+	if err := json.Unmarshal([]byte(msgs[1].Meta), &metaChunk); err != nil {
+		t.Fatalf("meta após chunk inválido: %v", err)
+	}
+	if _, ok := metaChunk["stopReason"]; ok {
+		t.Fatalf("turno em andamento não deveria ter stopReason: %+v", metaChunk)
+	}
+
+	// 3. turn_done seta stopReason E remove streaming
+	if err := st.UpdateAssistantTurnDone(convID, "end_turn"); err != nil {
+		t.Fatalf("falha ao finalizar turno: %v", err)
+	}
+	msgs, _ = st.GetMessages(convID)
+	var metaDone map[string]interface{}
+	if err := json.Unmarshal([]byte(msgs[1].Meta), &metaDone); err != nil {
+		t.Fatalf("meta após turn_done inválido: %v", err)
+	}
+	if metaDone["stopReason"] != "end_turn" {
+		t.Fatalf("esperava stopReason=end_turn, obteve %+v", metaDone)
+	}
+	if _, ok := metaDone["streaming"]; ok {
+		t.Fatalf("turn_done deveria remover a chave streaming: %+v", metaDone)
+	}
+
+	// 4. Chunk depois do turno fechado cria NOVA linha
+	next, err := st.AppendOrUpdateChunk(convID, "assistant", "def")
+	if err != nil {
+		t.Fatalf("falha ao concatenar chunk após turno fechado: %v", err)
+	}
+	if next.ID == begin.ID {
+		t.Fatalf("chunk após turno fechado deveria criar nova linha, reusou id %d", begin.ID)
+	}
+	msgs, _ = st.GetMessages(convID)
+	if len(msgs) != 3 || msgs[2].Content != "def" {
+		t.Fatalf("esperava nova mensagem assistant com 'def', obteve %d mensagens: %+v", len(msgs), msgs)
+	}
+}
+
+// TestStore_LastOpenAssistant_And_LastMessageByRole cobre a busca do turno
+// aberto (última assistant sem stopReason) e da última mensagem por role.
+func TestStore_LastOpenAssistant_And_LastMessageByRole(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "open_turn.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+	defer st.Close()
+
+	convID := "conv-open"
+	if err := st.CreateConversation(&Conversation{
+		ID: convID, Title: "Open", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+
+	// 1. Sem assistant → sql.ErrNoRows
+	if _, err := st.LastOpenAssistant(convID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("esperava sql.ErrNoRows sem assistant, obteve %v", err)
+	}
+
+	// 2. Turno em andamento é retornado com conteúdo parcial
+	open, err := st.BeginAssistantTurn(convID)
+	if err != nil {
+		t.Fatalf("falha ao iniciar turno: %v", err)
+	}
+	if err := st.AppendToMessageID(open.ID, "parcial"); err != nil {
+		t.Fatalf("falha ao anexar texto: %v", err)
+	}
+
+	got, err := st.LastOpenAssistant(convID)
+	if err != nil {
+		t.Fatalf("falha ao buscar turno aberto: %v", err)
+	}
+	if got.ID != open.ID || got.Seq != open.Seq || got.Content != "parcial" {
+		t.Fatalf("turno aberto incorreto: %+v (esperava id %d seq %d)", got, open.ID, open.Seq)
+	}
+
+	// 3. LastMessageByRole funciona para thought
+	if _, err := st.AppendOrUpdateChunk(convID, "thought", "pensando"); err != nil {
+		t.Fatalf("falha ao inserir thought: %v", err)
+	}
+	th, err := st.LastMessageByRole(convID, "thought")
+	if err != nil {
+		t.Fatalf("falha ao buscar thought: %v", err)
+	}
+	if th.Content != "pensando" {
+		t.Fatalf("thought incorreto: %+v", th)
+	}
+
+	// Role inexistente → sql.ErrNoRows
+	if _, err := st.LastMessageByRole(convID, "plan"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("esperava sql.ErrNoRows para role inexistente, obteve %v", err)
+	}
+
+	// 4. Turno fechado deixa de ser "aberto"
+	if err := st.UpdateAssistantTurnDone(convID, "end_turn"); err != nil {
+		t.Fatalf("falha ao finalizar turno: %v", err)
+	}
+	if _, err := st.LastOpenAssistant(convID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("esperava sql.ErrNoRows após fechar o turno, obteve %v", err)
+	}
+
+	// 5. Linha assistant legada (meta vazio) conta como turno aberto
+	convLegacy := "conv-legacy"
+	if err := st.CreateConversation(&Conversation{
+		ID: convLegacy, Title: "Legacy", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa legada: %v", err)
+	}
+	legacy, err := st.AppendOrUpdateChunk(convLegacy, "assistant", "sem meta")
+	if err != nil {
+		t.Fatalf("falha ao inserir assistant legado: %v", err)
+	}
+	gotLegacy, err := st.LastOpenAssistant(convLegacy)
+	if err != nil {
+		t.Fatalf("falha ao buscar turno aberto legado: %v", err)
+	}
+	if gotLegacy.ID != legacy.ID {
+		t.Fatalf("turno aberto legado incorreto: %+v (esperava id %d)", gotLegacy, legacy.ID)
+	}
+}
+
+// TestStore_AppendToMessageID garante que o replay do journal concatena texto
+// exatamente na linha do turno, sem tocar nas outras mensagens.
+func TestStore_AppendToMessageID(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "append_id.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+	defer st.Close()
+
+	convID := "conv-append"
+	if err := st.CreateConversation(&Conversation{
+		ID: convID, Title: "Append", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+
+	msg, err := st.BeginAssistantTurn(convID)
+	if err != nil {
+		t.Fatalf("falha ao iniciar turno: %v", err)
+	}
+	if err := st.AppendToMessageID(msg.ID, "ab"); err != nil {
+		t.Fatalf("falha ao anexar 'ab': %v", err)
+	}
+	if err := st.AppendToMessageID(msg.ID, "cd"); err != nil {
+		t.Fatalf("falha ao anexar 'cd': %v", err)
+	}
+	// Texto vazio não altera nada
+	if err := st.AppendToMessageID(msg.ID, ""); err != nil {
+		t.Fatalf("falha ao anexar texto vazio: %v", err)
+	}
+
+	msgs, _ := st.GetMessages(convID)
+	if len(msgs) != 1 || msgs[0].Content != "abcd" {
+		t.Fatalf("esperava conteúdo 'abcd' na única mensagem, obteve %+v", msgs)
+	}
+	if msgs[0].CreatedAt == 0 {
+		t.Fatalf("created_at deveria ter sido atualizado, obteve 0")
+	}
+	if msgs[0].ID != msg.ID {
+		t.Fatalf("AppendToMessageID alterou o ID da mensagem: %d != %d", msgs[0].ID, msg.ID)
+	}
+}
+
+// TestStore_MarkTurnInterruptedByID cobre a marcação de interrupção e a
+// idempotência quando o turno já estava fechado.
+func TestStore_MarkTurnInterruptedByID(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "interrupted.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+	defer st.Close()
+
+	convID := "conv-interrupted"
+	if err := st.CreateConversation(&Conversation{
+		ID: convID, Title: "Interrupted", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+
+	// 1. Turno aberto com texto parcial → vira interrupted e perde streaming
+	msg, err := st.BeginAssistantTurn(convID)
+	if err != nil {
+		t.Fatalf("falha ao iniciar turno: %v", err)
+	}
+	if err := st.AppendToMessageID(msg.ID, "texto parcial"); err != nil {
+		t.Fatalf("falha ao anexar texto: %v", err)
+	}
+	if err := st.MarkTurnInterruptedByID(msg.ID); err != nil {
+		t.Fatalf("falha ao marcar interrupção: %v", err)
+	}
+
+	msgs, _ := st.GetMessages(convID)
+	var meta map[string]interface{}
+	if err := json.Unmarshal([]byte(msgs[0].Meta), &meta); err != nil {
+		t.Fatalf("meta inválido após interrupção: %v", err)
+	}
+	if meta["stopReason"] != "interrupted" || meta["interrupted"] != true {
+		t.Fatalf("meta de interrupção incorreto: %+v", meta)
+	}
+	if _, ok := meta["streaming"]; ok {
+		t.Fatalf("interrupção deveria remover a chave streaming: %+v", meta)
+	}
+	if msgs[0].Content != "texto parcial" {
+		t.Fatalf("conteúdo preservado incorreto: %q", msgs[0].Content)
+	}
+
+	// 2. Idempotente: chamar de novo não reescreve o meta
+	metaAntes := msgs[0].Meta
+	if err := st.MarkTurnInterruptedByID(msg.ID); err != nil {
+		t.Fatalf("falha na segunda marcação: %v", err)
+	}
+	msgs, _ = st.GetMessages(convID)
+	if msgs[0].Meta != metaAntes {
+		t.Fatalf("segunda marcação alterou o meta: %q != %q", msgs[0].Meta, metaAntes)
+	}
+
+	// 3. Turno já fechado com outro motivo mantém o stopReason original
+	closed, err := st.BeginAssistantTurn(convID)
+	if err != nil {
+		t.Fatalf("falha ao iniciar segundo turno: %v", err)
+	}
+	if err := st.UpdateAssistantTurnDone(convID, "end_turn"); err != nil {
+		t.Fatalf("falha ao finalizar segundo turno: %v", err)
+	}
+	if err := st.MarkTurnInterruptedByID(closed.ID); err != nil {
+		t.Fatalf("falha ao marcar turno já fechado: %v", err)
+	}
+	msgs, _ = st.GetMessages(convID)
+	var metaFechado map[string]interface{}
+	if err := json.Unmarshal([]byte(msgs[1].Meta), &metaFechado); err != nil {
+		t.Fatalf("meta inválido do turno fechado: %v", err)
+	}
+	if metaFechado["stopReason"] != "end_turn" {
+		t.Fatalf("stopReason original deveria ser preservado: %+v", metaFechado)
+	}
+	if _, ok := metaFechado["interrupted"]; ok {
+		t.Fatalf("turno já fechado não deveria ganhar interrupted: %+v", metaFechado)
+	}
+}
+
+// TestStore_MarkPendingToolsInterrupted garante que só tools pending/in_progress
+// viram interrupted, preservando as demais chaves do meta.
+func TestStore_MarkPendingToolsInterrupted(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "tools_interrupted.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+	defer st.Close()
+
+	convID := "conv-tools"
+	if err := st.CreateConversation(&Conversation{
+		ID: convID, Title: "Tools", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+
+	if _, err := st.UpsertToolCallMessage(convID, "tc-pending", "pending", "Pendente", "read", "read_file", map[string]interface{}{"p": "a"}, ""); err != nil {
+		t.Fatalf("falha ao inserir tool pending: %v", err)
+	}
+	if _, err := st.UpsertToolCallMessage(convID, "tc-running", "in_progress", "Rodando", "execute", "run_cmd", map[string]interface{}{"p": "b"}, ""); err != nil {
+		t.Fatalf("falha ao inserir tool in_progress: %v", err)
+	}
+	if _, err := st.UpsertToolCallMessage(convID, "tc-done", "completed", "Concluída", "read", "read_file", map[string]interface{}{"p": "c"}, "ok"); err != nil {
+		t.Fatalf("falha ao inserir tool completed: %v", err)
+	}
+
+	n, err := st.MarkPendingToolsInterrupted(convID)
+	if err != nil {
+		t.Fatalf("falha ao marcar tools pendentes: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("esperava 2 tools alteradas, obteve %d", n)
+	}
+
+	msgs, _ := st.GetMessages(convID)
+	if len(msgs) != 3 {
+		t.Fatalf("esperava 3 tool_calls, obteve %d", len(msgs))
+	}
+	statusPorID := make(map[string]string, len(msgs))
+	for _, m := range msgs {
+		var meta map[string]interface{}
+		if err := json.Unmarshal([]byte(m.Meta), &meta); err != nil {
+			t.Fatalf("meta inválido: %v", err)
+		}
+		id, _ := meta["toolCallId"].(string)
+		status, _ := meta["status"].(string)
+		statusPorID[id] = status
+
+		// As demais chaves não podem ser perdidas pela atualização do status
+		if _, ok := meta["name"]; !ok {
+			t.Fatalf("meta perdeu a chave name: %+v", meta)
+		}
+		if _, ok := meta["rawInput"]; !ok {
+			t.Fatalf("meta perdeu a chave rawInput: %+v", meta)
+		}
+	}
+	if statusPorID["tc-pending"] != "interrupted" || statusPorID["tc-running"] != "interrupted" {
+		t.Fatalf("tools pendentes deveriam virar interrupted: %+v", statusPorID)
+	}
+	if statusPorID["tc-done"] != "completed" {
+		t.Fatalf("tool concluída não deveria mudar: %+v", statusPorID)
+	}
+
+	// Idempotente: nada mais a mudar
+	n, err = st.MarkPendingToolsInterrupted(convID)
+	if err != nil {
+		t.Fatalf("falha na segunda marcação: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("segunda marcação deveria alterar 0 tools, obteve %d", n)
+	}
+}
+
+// TestStore_AppendOrUpdateChunk_MarksStreamingOnInsert garante que a linha
+// assistant criada por streaming nasce com meta.streaming=true (turno em voo) e
+// que o turn_done remove a marca. Thought não recebe a marca.
+func TestStore_AppendOrUpdateChunk_MarksStreamingOnInsert(t *testing.T) {
+	tmpDir := t.TempDir()
+	st, err := NewStore(filepath.Join(tmpDir, "streaming_insert.db"))
+	if err != nil {
+		t.Fatalf("falha ao abrir store: %v", err)
+	}
+	defer st.Close()
+
+	convID := "conv-streaming-insert"
+	if err := st.CreateConversation(&Conversation{
+		ID: convID, Title: "Streaming", Agent: "agy", ModelID: "m",
+		CWD: tmpDir, CreatedAt: 1, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatalf("falha ao criar conversa: %v", err)
+	}
+
+	// INSERT sem linha assistant anterior: nasce marcada como em voo.
+	first, err := st.AppendOrUpdateChunk(convID, "assistant", "parcial")
+	if err != nil {
+		t.Fatalf("falha ao inserir chunk assistant: %v", err)
+	}
+	var meta map[string]interface{}
+	if err := json.Unmarshal([]byte(first.Meta), &meta); err != nil {
+		t.Fatalf("meta inválido (%q): %v", first.Meta, err)
+	}
+	if meta["streaming"] != true {
+		t.Fatalf("linha assistant criada por streaming deveria ter meta.streaming=true: %+v", meta)
+	}
+
+	// Fim do turno: stopReason entra e streaming sai.
+	if err := st.UpdateAssistantTurnDone(convID, "end_turn"); err != nil {
+		t.Fatalf("falha ao finalizar turno: %v", err)
+	}
+	row, err := st.LastMessageByRole(convID, "assistant")
+	if err != nil {
+		t.Fatalf("falha ao reler assistant: %v", err)
+	}
+	meta = nil
+	if err := json.Unmarshal([]byte(row.Meta), &meta); err != nil {
+		t.Fatalf("meta após turn_done inválido (%q): %v", row.Meta, err)
+	}
+	if meta["stopReason"] != "end_turn" {
+		t.Fatalf("esperava stopReason=end_turn: %+v", meta)
+	}
+	if _, ok := meta["streaming"]; ok {
+		t.Fatalf("turn_done deveria remover streaming: %+v", meta)
+	}
+
+	// Thought nunca recebe a marca de turno em voo.
+	thought, err := st.AppendOrUpdateChunk(convID, "thought", "pensando")
+	if err != nil {
+		t.Fatalf("falha ao inserir chunk thought: %v", err)
+	}
+	if thought.Meta != "" {
+		t.Fatalf("linha thought não deveria ter meta: %q", thought.Meta)
 	}
 }

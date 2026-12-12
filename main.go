@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -123,6 +124,13 @@ func main() {
 	defer st.Close()
 
 	srv := server.NewServerV2(client, defaultCWD, nil, st)
+	// Fecha os turnos que ficaram abertos por um crash/queda do app: reaplica o
+	// que estava na fila em memória, marca a interrupção e avisa o usuário.
+	if n, err := server.RecoverInterruptedTurns(st); err != nil {
+		log.Printf("[aviso] recuperação de turnos interrompidos: %v", err)
+	} else if n > 0 {
+		log.Printf("[GeminiDesktop] %d turno(s) interrompido(s) recuperado(s)", n)
+	}
 	srv.SetTempWorkspacesDir(cfg.GetTempWorkspacesDir())
 	srv.SetNotificationsEnabled(cfg.NotificationsEnabled())
 	srv.SetNativeDynamicMCP(cfg.NativeDynamicMCPEnabled())
@@ -196,6 +204,11 @@ func main() {
 			if state.Blocked() {
 				log.Printf("[license] acesso bloqueado: %s (%s)", state.Reason, state.Email)
 			}
+			// Licença com Tokens Stivetec + motor nunca escolhido: adota
+			// native:stivetec como padrão (idempotente; falha é silenciosa).
+			if state.Licensed {
+				srv.EnsureDefaultEngineForLicense(context.Background())
+			}
 
 			ticker := time.NewTicker(4 * time.Hour)
 			defer ticker.Stop()
@@ -208,33 +221,99 @@ func main() {
 					rState := licenseVerifier.Refresh(rCtx)
 					rCancel()
 					srv.BroadcastLicenseStatus(rState)
+					if rState.Licensed {
+						srv.EnsureDefaultEngineForLicense(context.Background())
+					}
 				}
 			}
 		}()
 	}
 
+	// Verificação periódica de atualizações (primeira ~5s após o startup e
+	// depois a cada 4h). O binário baixado fica guardado para ser aplicado no
+	// encerramento — o helper destacado espera este PID sair para fazer o swap.
+	var (
+		updateMu      sync.Mutex
+		downloadedBin string
+	)
+	updateDone := make(chan struct{})
+
 	if cfg.AutoUpdateEnabled() {
 		go func() {
-			time.Sleep(5 * time.Second)
-			rawURL := updater.ResolveBaseURL(cfg.GetUpdateBaseURL())
-			if rawURL == "" {
-				return
-			}
-			checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			channel := "stable"
-			if srv != nil {
-				channel = srv.GetUpdateChannel()
-			}
-			info, err := updater.CheckUpdateWithChannel(checkCtx, rawURL, updater.AppVersion, channel)
-			if err == nil && info != nil {
+			checkAndDownload := func() {
+				rawURL := updater.ResolveBaseURL(cfg.GetUpdateBaseURL())
+				if rawURL == "" {
+					return
+				}
+				channel := "stable"
+				if srv != nil {
+					channel = srv.GetUpdateChannel()
+				}
+				checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				info, err := updater.CheckUpdateWithChannel(checkCtx, rawURL, updater.AppVersion, channel)
+				cancel()
+				if err != nil {
+					log.Printf("[updater] aviso: falha ao consultar atualizações: %v", err)
+					return
+				}
+				if info == nil {
+					log.Printf("[updater] aplicação já está na versão mais recente (%s)", updater.AppVersion)
+					return
+				}
 				log.Printf("[updater] nova versão disponível: %s (atual: %s). Acesse: %s", info.Version, updater.AppVersion, info.URL)
+
+				dlCtx, dlCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+				newBin, dlErr := updater.DownloadUpdate(dlCtx, info, updater.UpdatesDir())
+				dlCancel()
+				if dlErr != nil {
+					log.Printf("[updater] aviso: falha ao baixar atualização %s: %v", info.Version, dlErr)
+					return
+				}
+				updateMu.Lock()
+				downloadedBin = newBin
+				updateMu.Unlock()
+				log.Printf("[updater] versão %s pronta para instalação em %s", info.Version, newBin)
+			}
+
+			select {
+			case <-updateDone:
+				return
+			case <-time.After(5 * time.Second):
+			}
+			checkAndDownload()
+
+			ticker := time.NewTicker(4 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-updateDone:
+					return
+				case <-ticker.C:
+					checkAndDownload()
+				}
 			}
 		}()
 	}
 
 	<-sigCh
 	log.Println("[GeminiDesktop] Encerrando servidor e liberando recursos...")
+	close(updateDone)
+
+	// Aplica a atualização baixada, se houver (política: só na saída, nunca
+	// reinicia sozinho — o relançamento é feito pelo helper).
+	updateMu.Lock()
+	newBin := downloadedBin
+	downloadedBin = ""
+	updateMu.Unlock()
+	if newBin != "" {
+		if self, err := updater.SelfPath(); err != nil {
+			log.Printf("[updater] falha ao resolver executável para aplicar atualização: %v", err)
+		} else if err := updater.SpawnApplyAndQuit(self, newBin); err != nil {
+			log.Printf("[updater] falha ao agendar aplicação da atualização: %v", err)
+		} else {
+			log.Printf("[updater] atualização de %s será aplicada após o encerramento", newBin)
+		}
+	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutdownCancel()
 	_ = httpServer.Shutdown(shutdownCtx)

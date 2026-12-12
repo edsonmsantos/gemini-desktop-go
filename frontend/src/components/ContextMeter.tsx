@@ -59,7 +59,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
   const bdTotal = bd.systemTokens + bd.toolsTokens + bd.messageTokens
 
   const ringColor =
-    percent >= 80 ? 'var(--status-failed)' : percent >= 60 ? '#f59e0b' : 'var(--accent-blue)'
+    percent >= 80 ? 'var(--status-failed)' : percent >= 60 ? 'var(--warning)' : 'var(--accent-blue)'
 
   const handleCompactClick = async () => {
     if (!onCompact || compacting) return
@@ -82,7 +82,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
           alignItems: 'center',
           gap: 5,
           padding: '4px 9px',
-          borderRadius: 12,
+          borderRadius: 'var(--radius-md)',
           border: '1px solid var(--border-card)',
           backgroundColor: open ? 'var(--bg-pill-hover)' : 'var(--bg-pill)',
           color: 'var(--text-secondary)',
@@ -90,7 +90,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
           fontWeight: 600,
           fontFamily: 'var(--font-mono)',
           cursor: 'pointer',
-          height: 26
+          height: 28
         }}
       >
         <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
@@ -125,7 +125,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
             left: 0,
             width: 300,
             padding: 14,
-            borderRadius: 14,
+            borderRadius: 'var(--radius-md)',
             backgroundColor: 'var(--bg-modal)',
             border: '1px solid var(--border-card)',
             boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
@@ -160,7 +160,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
                   <div
                     style={{
                       width: `${(percent * bd.systemTokens) / bdTotal}%`,
-                      backgroundColor: '#60a5fa'
+                      backgroundColor: 'var(--accent-blue)'
                     }}
                   />
                 )}
@@ -176,7 +176,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
                   <div
                     style={{
                       width: `${(percent * bd.messageTokens) / bdTotal}%`,
-                      backgroundColor: '#34d399'
+                      backgroundColor: 'var(--success)'
                     }}
                   />
                 )}

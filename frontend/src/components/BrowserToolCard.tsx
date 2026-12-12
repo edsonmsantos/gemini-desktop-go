@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { ToolCall } from '../types'
 import { GlobeIcon, ChevronDownIcon, ChevronRightIcon, SpinnerIcon } from './icons'
+import { StatusBadge } from './StatusBadge'
 import { fetchFileContent } from '../api'
 import { ArtifactViewerModal } from './ArtifactViewerModal'
 
@@ -83,6 +84,7 @@ function humanizeBrowserTitle(toolName: string, args: Record<string, unknown> = 
 
 export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) => {
   const [isExpanded, setIsExpanded] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [loadingImg, setLoadingImg] = useState(false)
   const [showViewer, setShowViewer] = useState(false)
@@ -92,33 +94,6 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
   const toolArgs = (rawInput.Arguments || {}) as Record<string, unknown>
   const rawOutput = toolCall.rawOutput || ''
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'in_progress':
-        return 'var(--status-progress)'
-      case 'completed':
-        return 'var(--status-completed)'
-      case 'failed':
-        return 'var(--status-failed)'
-      default:
-        return 'var(--status-pending)'
-    }
-  }
-
-  const getStatusLabel = (status: string) => {
-    switch (status) {
-      case 'in_progress':
-        return 'Em execução...'
-      case 'completed':
-        return 'Concluído'
-      case 'failed':
-        return 'Falhou'
-      default:
-        return 'Pendente'
-    }
-  }
-
-  const statusColor = getStatusColor(toolCall.status)
   const isPulsing = toolCall.status === 'in_progress'
   const title = humanizeBrowserTitle(toolName, toolArgs)
 
@@ -184,14 +159,16 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
 
   return (
     <div
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         margin: '6px 0',
-        borderRadius: 12,
+        borderRadius: 'var(--radius-md)',
         backgroundColor: 'var(--bg-card)',
         border: '1px solid var(--border-card)',
         overflow: 'hidden',
         flexShrink: 0,
-        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
+        boxShadow: 'var(--shadow-card)',
         fontSize: 13
       }}
     >
@@ -213,22 +190,12 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
           <div
             style={{
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: statusColor,
-              flexShrink: 0,
-              boxShadow: isPulsing ? `0 0 6px ${statusColor}` : 'none'
-            }}
-          />
-          <div
-            style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              width: 20,
-              height: 20,
-              borderRadius: 4,
+              width: 24,
+              height: 24,
+              borderRadius: 6,
               backgroundColor: 'rgba(66, 133, 244, 0.15)',
               color: 'var(--accent-blue)',
               flexShrink: 0
@@ -238,8 +205,9 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
           </div>
           <span
             style={{
-              fontWeight: 500,
-              color: 'var(--text-primary)',
+              fontWeight: 600,
+              color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)',
+              transition: 'color 0.15s',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis'
@@ -263,7 +231,7 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
                   border: '1px solid rgba(52, 168, 83, 0.3)'
                 }}
               >
-                trusted
+                confiável
               </span>
             )}
 
@@ -304,9 +272,7 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span style={{ fontSize: 11, color: statusColor, fontWeight: 500 }}>
-            {getStatusLabel(toolCall.status)}
-          </span>
+          <StatusBadge status={toolCall.status} pulse={isPulsing} />
           <span style={{ color: 'var(--text-muted)' }}>
             {isExpanded ? <ChevronDownIcon size={16} /> : <ChevronRightIcon size={16} />}
           </span>
@@ -349,6 +315,7 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
                 Argumentos
               </div>
               <pre
+                className="selectable"
                 style={{
                   margin: 0,
                   padding: '8px 12px',
@@ -424,6 +391,7 @@ export const BrowserToolCard: React.FC<BrowserToolCardProps> = ({ toolCall }) =>
                 Saída
               </div>
               <pre
+                className="selectable"
                 style={{
                   margin: 0,
                   padding: '8px 12px',

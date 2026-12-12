@@ -126,7 +126,7 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
                 width: 6,
                 height: 6,
                 borderRadius: '50%',
-                backgroundColor: isNativeEngine ? '#34d399' : 'var(--accent-blue)'
+                backgroundColor: isNativeEngine ? 'var(--success)' : 'var(--accent-blue)'
               }}
             />
             <span>{engineLabel || (isNativeEngine ? 'Nativo' : 'ACP')}</span>
@@ -175,7 +175,7 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
             border: '1px solid var(--border-card)',
             backgroundColor: 'var(--bg-pill)',
             color: 'var(--text-secondary)',
-            fontSize: 11.5,
+            fontSize: 12,
             fontWeight: 500,
             cursor: 'pointer'
           }}
@@ -198,7 +198,7 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
               border: inspectorOpen ? '1px solid var(--accent-blue)' : '1px solid var(--border-card)',
               backgroundColor: inspectorOpen ? 'rgba(66,133,244,0.16)' : 'var(--bg-pill)',
               color: inspectorOpen ? 'var(--accent-blue)' : 'var(--text-primary)',
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer'
             }}

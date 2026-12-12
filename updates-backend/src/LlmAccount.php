@@ -80,6 +80,37 @@ final class LlmAccount
         return (string)($this->config['llm_combo_' . $plan] ?? $this->config['llm_combo_free'] ?? 'stv/eco');
     }
 
+    /** Modelos usados quando nem o painel nem o config.php definem o plano. */
+    private const DEFAULT_PLAN_MODELS = [
+        'free' => 'deepseek/deepseek-flash',
+        'essencial' => 'deepseek/deepseek-flash',
+        'pro' => 'deepseek/deepseek-v4-pro',
+    ];
+
+    /**
+     * Modelo padrão entregue ao cliente para o plano.
+     *
+     * Precedência: painel admin (llm_plan_settings) > chave
+     * `llm_default_model_<plano>` do config.php > hardcoded. O valor do painel
+     * vence porque é o ajuste operacional, sem precisar de deploy.
+     */
+    public function defaultModelForPlan(string $plan): string
+    {
+        $plan = $this->normalizePlan($plan);
+
+        $fromDb = trim((string)($this->db->llmPlanSettings()[$plan] ?? ''));
+        if ($fromDb !== '') {
+            return $fromDb;
+        }
+
+        $fromConfig = trim((string)($this->config['llm_default_model_' . $plan] ?? ''));
+        if ($fromConfig !== '') {
+            return $fromConfig;
+        }
+
+        return self::DEFAULT_PLAN_MODELS[$plan] ?? self::DEFAULT_PLAN_MODELS['free'];
+    }
+
     /**
      * Garante que a licença tem conta e chave válidas. Idempotente.
      *
@@ -180,6 +211,7 @@ final class LlmAccount
             'apiKey' => $plain,
             'plan' => (string)$account['plan'],
             'combo' => $this->comboForPlan((string)$account['plan']),
+            'defaultModel' => $this->defaultModelForPlan((string)$account['plan']),
             'usage' => $this->usageSummary($licenseId),
         ];
     }
@@ -208,6 +240,7 @@ final class LlmAccount
             'plan' => $plan,
             'monthlyCostLimitUsd' => $limit / 1_000_000,
             'combo' => $this->comboForPlan($plan),
+            'defaultModel' => $this->defaultModelForPlan($plan),
         ];
     }
 

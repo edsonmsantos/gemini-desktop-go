@@ -287,15 +287,30 @@ func (s *Server) ResolveBrowserApproval(approvalID string, approve bool) error {
 }
 
 func (s *Server) GetSystemSummary() string {
-	auth := "autenticado"
-	if s.agentAuthBlocked() {
-		auth = "não autenticado"
-	}
 	lic := "licença ok"
 	if s.licenseBlocked() {
 		lic = "licença bloqueada"
 	}
-	return fmt.Sprintf("Agente %s, %s", auth, lic)
+	// O motor nativo não usa o login do agente ACP; reportar "agente agy não
+	// autenticado" aqui confundia o usuário ao rodar com outro provedor.
+	if s.IsNativeEngine() {
+		s.engineMu.RLock()
+		prov := s.engineProvider
+		s.engineMu.RUnlock()
+		label := prov
+		if prov == engineProviderStivetec {
+			label = "Tokens Stivetec"
+		}
+		return fmt.Sprintf("Provedor %s, %s", label, lic)
+	}
+	auth := "autenticado"
+	if s.agentAuthBlocked() {
+		auth = "não autenticado"
+	}
+	s.mu.Lock()
+	bin := s.agentBinary
+	s.mu.Unlock()
+	return fmt.Sprintf("Agente %s, %s, %s", filepath.Base(bin), auth, lic)
 }
 
 func (s *Server) resolvedConfigPath() string {
@@ -331,6 +346,7 @@ func (s *Server) handleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 		ClearToken           bool    `json:"clearToken"`
 		DefaultCWD           *string `json:"defaultCwd"`
 		DefaultExecutionMode *string `json:"defaultExecutionMode"`
+		ModelID              *string `json:"modelId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "JSON inválido: "+err.Error(), http.StatusBadRequest)
@@ -372,6 +388,27 @@ func (s *Server) handleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.Telegram.DefaultExecutionMode = mode
+	}
+	if req.ModelID != nil {
+		modelID := strings.TrimSpace(*req.ModelID)
+		if modelID != "" {
+			// Só aceita IDs que o motor ativo reconhece; catálogo vazio (ex.:
+			// gateway offline) não impede salvar.
+			if models := s.ListModels(); len(models) > 0 {
+				valid := false
+				for _, m := range models {
+					if strings.EqualFold(m.ID, modelID) {
+						valid = true
+						break
+					}
+				}
+				if !valid {
+					http.Error(w, "modelId não pertence ao motor ativo", http.StatusBadRequest)
+					return
+				}
+			}
+		}
+		cfg.Telegram.ModelID = modelID
 	}
 
 	if err := cfg.Save(cfgPath); err != nil {

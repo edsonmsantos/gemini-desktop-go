@@ -108,13 +108,18 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	if port <= 0 {
 		port = 8399
 	}
+	// autoUpdateCheck reflete a config persistida (antes era fixo em true).
+	autoUpdateCheck := true
+	if cfg, err := config.LoadOrInit(s.resolvedConfigPath()); err == nil && cfg != nil {
+		autoUpdateCheck = cfg.AutoUpdateEnabled()
+	}
 	resp := configResponse{
 		DeveloperMode:        s.IsDeveloperMode(),
 		UpdateChannel:        s.GetUpdateChannel(),
 		Port:                 port,
 		BaseURL:              fmt.Sprintf("http://127.0.0.1:%d", port),
 		Agent:                s.agentBinary,
-		AutoUpdateCheck:      true,
+		AutoUpdateCheck:      autoUpdateCheck,
 		DefaultExecutionMode: s.GetDefaultExecutionMode(),
 		NativeDynamicMCP:     s.NativeDynamicMCPEnabled(),
 		Telemetry:            s.telemetryEnabledSetting(),

@@ -15,6 +15,7 @@ import (
 	stdRuntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -73,11 +74,24 @@ type App struct {
 	trayStop             func()
 	updateMu             sync.Mutex
 	downloadedUpdatePath string
+	// Guarda de concorrência: ticker, foco e checagem manual nunca se sobrepõem.
+	checkingUpdate atomic.Bool
+	// lastAutoCheck alimenta o throttle das checagens automáticas (10 min).
+	lastAutoCheck time.Time
+	// applyOnQuit indica que o download já feito deve ser aplicado no encerramento.
+	applyOnQuit bool
+	// notifiedVersions evita repetir a notificação desktop da mesma versão por sessão.
+	notifiedVersions map[string]bool
+	// trayUpdateCh sinaliza ao loop do tray que há versão pronta (buffer 1).
+	trayUpdateCh chan string
 }
 
 // NewApp cria uma nova instância de App Wails
 func NewApp() *App {
-	return &App{}
+	return &App{
+		notifiedVersions: make(map[string]bool),
+		trayUpdateCh:     make(chan string, 1),
+	}
 }
 
 // Quit encerra a aplicação completamente (sobrepondo o HideWindowOnClose)
@@ -125,6 +139,10 @@ func (a *App) InstallUpdate() error {
 	if newBin == "" {
 		return fmt.Errorf("nenhuma atualização baixada pronta para instalação")
 	}
+	a.updateMu.Lock()
+	a.applyOnQuit = false
+	a.updateMu.Unlock()
+
 	self, err := updater.SelfPath()
 	if err != nil {
 		return fmt.Errorf("falha ao resolver caminho do executável: %w", err)
@@ -160,6 +178,41 @@ func (a *App) CheckForUpdateNow() string {
 		return "up_to_date"
 	}
 	return "update_ready"
+}
+
+// CheckForUpdateOnFocus revalida atualizações quando o app ganha foco (foco da
+// janela ou clique no tray). Usa a checagem em background, portanto respeita o
+// throttle de 10 minutos e a preferência "verificar automaticamente".
+func (a *App) CheckForUpdateOnFocus() string {
+	info, err := a.CheckForUpdate(true)
+	if err != nil {
+		return err.Error()
+	}
+	if info == nil {
+		return "up_to_date"
+	}
+	return "update_ready"
+}
+
+// ScheduleInstallOnQuit agenda a atualização já baixada para ser aplicada
+// quando o app encerrar (helper destacado disparado em shutdown). Retorna ""
+// em caso de sucesso ou a mensagem de erro a exibir na UI.
+func (a *App) ScheduleInstallOnQuit() string {
+	a.updateMu.Lock()
+	newBin := a.downloadedUpdatePath
+	if newBin == "" {
+		a.updateMu.Unlock()
+		return "nenhuma atualização pronta"
+	}
+	a.applyOnQuit = true
+	a.updateMu.Unlock()
+
+	log.Printf("[updater] instalação de %s agendada para o encerramento", newBin)
+	if a.server != nil {
+		_, info, _ := a.server.GetUpdaterStatus()
+		a.server.BroadcastUpdateStatus("scheduled", info, "")
+	}
+	return ""
 }
 
 // Show exibe e desminimiza a janela principal trazendo-a para o primeiro plano
@@ -376,6 +429,13 @@ func (a *App) startup(ctx context.Context) {
 
 	// Servidor iniciado sem staticFS legado (UI servida pelo AssetServer do Wails)
 	a.server = server.NewServerV2(client, cfg.DefaultCWD, nil, st)
+	// Fecha os turnos que ficaram abertos por um crash/queda do app (sem store
+	// não há onde reaplicar o journal: a chamada é no-op).
+	if n, err := server.RecoverInterruptedTurns(st); err != nil {
+		log.Printf("[aviso] recuperação de turnos interrompidos: %v", err)
+	} else if n > 0 {
+		log.Printf("[GeminiDesktop] %d turno(s) interrompido(s) recuperado(s)", n)
+	}
 	a.server.SetTempWorkspacesDir(cfg.GetTempWorkspacesDir())
 	a.server.SetNotificationsEnabled(cfg.NotificationsEnabled())
 	a.server.SetNativeDynamicMCP(cfg.NativeDynamicMCPEnabled())
@@ -499,6 +559,9 @@ func (a *App) startup(ctx context.Context) {
 			}
 			mBrowser := systray.AddMenuItem(fmt.Sprintf("Navegador: Ativo (Porta %d)", bridgePort), "Ponte do navegador ativa em background")
 			mBrowser.Disable()
+			// Item dinâmico: só aparece quando há versão baixada pronta.
+			mUpdate := systray.AddMenuItem("", "Atualização disponível")
+			mUpdate.Hide()
 			systray.AddSeparator()
 			mQuit := systray.AddMenuItem("Sair completamente", "Encerrar a aplicação e todos os serviços")
 
@@ -510,6 +573,22 @@ func (a *App) startup(ctx context.Context) {
 					select {
 					case <-mShow.ClickedCh:
 						showWindow()
+						// Trazer o app para frente também revalida atualizações
+						// (throttled, sem bloquear o loop do tray).
+						go func() { _ = a.CheckForUpdateOnFocus() }()
+					case <-mUpdate.ClickedCh:
+						log.Printf("[Tray] usuário solicitou instalação da atualização baixada.")
+						if err := a.InstallUpdate(); err != nil {
+							log.Printf("[Tray] falha ao instalar atualização: %v", err)
+						}
+					case v := <-a.trayUpdateCh:
+						if v == "" {
+							continue
+						}
+						log.Printf("[Tray] atualização %s disponível; exibindo item no menu", v)
+						mUpdate.SetTitle("Nova versão " + v + " — reiniciar para aplicar")
+						mUpdate.Show()
+						systray.SetTooltip("Gemini Desktop — atualização disponível")
 					case <-mQuit.ClickedCh:
 						log.Printf("[Tray] Usuário solicitou encerramento via menu da bandeja.")
 						a.trayQuit()
@@ -534,14 +613,27 @@ func (a *App) startup(ctx context.Context) {
 		})
 	}
 
-	// Verificação automática de atualização em segundo plano após 2 segundos
+	// Verificação periódica de atualizações: primeira checagem ~5s após o
+	// startup e depois a cada 4h (o app normalmente fica aberto por dias).
+	// O throttle/guarda de concorrência ficam em CheckForUpdate.
 	go func() {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 		}
 		_, _ = a.CheckForUpdate(true)
+
+		ticker := time.NewTicker(4 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = a.CheckForUpdate(true)
+			}
+		}
 	}()
 
 	// Valida a licença imediatamente na inicialização (sem atraso artificial) e
@@ -567,6 +659,14 @@ func (a *App) startup(ctx context.Context) {
 			}
 			if a.server != nil {
 				a.server.BroadcastLicenseStatus(state)
+				// Licença com Tokens Stivetec + motor nunca escolhido: adota
+				// native:stivetec como padrão (idempotente e com credencial em
+				// cache, portanto barato nas revalidações de 4h).
+				if state.Licensed {
+					dCtx, dCancel := context.WithTimeout(context.Background(), 15*time.Second)
+					a.server.EnsureDefaultEngineForLicense(dCtx)
+					dCancel()
+				}
 			}
 		}
 
@@ -587,11 +687,39 @@ func (a *App) startup(ctx context.Context) {
 
 // CheckForUpdate executa a verificação e download de atualização, notificando frontend e logs
 func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
-	if a.cfg != nil && !a.cfg.AutoUpdateEnabled() && background {
+	// Config recarregada do disco a cada checagem: mudanças feitas em
+	// Configurações (auto-check, canal, URL base) valem sem reiniciar o app.
+	// a.cfg permanece como fallback quando a leitura falha.
+	cfg := a.cfg
+	if fresh, err := config.LoadOrInit(""); err == nil && fresh != nil {
+		cfg = fresh
+	}
+	if background && !cfg.AutoUpdateEnabled() {
 		return nil, nil
 	}
 
-	rawURL := updater.ResolveBaseURL(a.cfg.GetUpdateBaseURL())
+	// Guarda de concorrência: ticker, foco e botão "Verificar agora" não
+	// rodam ao mesmo tempo (evita status "checking" sobrepostos).
+	if !a.checkingUpdate.CompareAndSwap(false, true) {
+		return nil, nil
+	}
+	defer a.checkingUpdate.Store(false)
+
+	// Throttle apenas para checagens automáticas; a manual sempre consulta.
+	if background {
+		a.updateMu.Lock()
+		last := a.lastAutoCheck
+		a.updateMu.Unlock()
+		if !last.IsZero() && time.Since(last) < 10*time.Minute {
+			log.Printf("[updater] checagem automática ignorada (throttle de 10 min, última há %s)", time.Since(last).Truncate(time.Second))
+			return nil, nil
+		}
+		a.updateMu.Lock()
+		a.lastAutoCheck = time.Now()
+		a.updateMu.Unlock()
+	}
+
+	rawURL := updater.ResolveBaseURL(cfg.GetUpdateBaseURL())
 	if rawURL == "" {
 		return nil, fmt.Errorf("URL base de atualização não configurada")
 	}
@@ -599,8 +727,8 @@ func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
 	channel := "stable"
 	if a.server != nil {
 		channel = a.server.GetUpdateChannel()
-	} else if a.cfg != nil {
-		channel = a.cfg.GetUpdateChannel()
+	} else if cfg != nil {
+		channel = cfg.GetUpdateChannel()
 	}
 
 	log.Printf("[updater] Verificando atualizações em %s (canal: %s, versão atual: %s)...", rawURL, channel, updater.AppVersion)
@@ -620,6 +748,19 @@ func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
 		return nil, err
 	}
 	if info == nil {
+		// Nenhuma versão nova, mas pode haver uma atualização já baixada
+		// aguardando instalação (ex.: "instalar ao sair" agendado ou download
+		// concluído numa checagem anterior). Nesse caso preserva o aviso em vez
+		// de reportar "idle" e sumir com o banner.
+		a.updateMu.Lock()
+		pending := a.downloadedUpdatePath
+		a.updateMu.Unlock()
+		if pending != "" && a.server != nil {
+			if _, stored, _ := a.server.GetUpdaterStatus(); stored != nil {
+				a.server.BroadcastUpdateAvailable(stored)
+				return nil, nil
+			}
+		}
 		log.Printf("[updater] aplicação já está na versão mais recente (%s)", updater.AppVersion)
 		if a.server != nil {
 			a.server.SetUpdaterStatus("idle", nil, "")
@@ -647,10 +788,29 @@ func (a *App) CheckForUpdate(background bool) (*updater.UpdateInfo, error) {
 	log.Printf("[updater] versão %s pronta para instalação em %s", info.Version, newBin)
 	a.updateMu.Lock()
 	a.downloadedUpdatePath = newBin
+	if a.notifiedVersions == nil {
+		a.notifiedVersions = make(map[string]bool)
+	}
+	notifyDesktop := !a.notifiedVersions[info.Version]
+	if notifyDesktop {
+		a.notifiedVersions[info.Version] = true
+	}
 	a.updateMu.Unlock()
 
 	if a.server != nil {
 		a.server.BroadcastUpdateAvailable(info)
+		// Notificação nativa (Linux): uma vez por versão a cada sessão.
+		// No Windows não há toast; o item + tooltip do tray cobrem o aviso.
+		if notifyDesktop {
+			a.server.NotifyDesktop("Gemini Desktop", "Nova versão "+info.Version+" disponível — clique para atualizar no app.")
+		}
+	}
+
+	// Sinaliza o tray sem bloquear: se já houver versão pendente no buffer,
+	// o item do menu já está visível.
+	select {
+	case a.trayUpdateCh <- info.Version:
+	default:
 	}
 	return info, nil
 }
@@ -668,6 +828,23 @@ func (a *App) domReady(ctx context.Context) {
 
 // shutdown limpa os recursos ao fechar a janela
 func (a *App) shutdown(ctx context.Context) {
+	// "Instalar ao sair": dispara o helper destacado ANTES de liberar os
+	// recursos. Ele espera este PID terminar e faz o swap com rollback; o
+	// shutdown já está em curso, então não chamamos Quit aqui.
+	a.updateMu.Lock()
+	newBin := a.downloadedUpdatePath
+	scheduled := a.applyOnQuit
+	a.applyOnQuit = false
+	a.updateMu.Unlock()
+	if scheduled && newBin != "" {
+		if self, err := updater.SelfPath(); err != nil {
+			log.Printf("[updater] falha ao resolver executável para instalar ao sair: %v", err)
+		} else if err := updater.SpawnApplyAndQuit(self, newBin); err != nil {
+			log.Printf("[updater] falha ao agendar instalação ao sair: %v", err)
+		} else {
+			log.Printf("[updater] instalação de %s agendada para após o encerramento", newBin)
+		}
+	}
 	if a.server != nil {
 		a.server.StopAutomation()
 		a.server.RemoveRuntimeInfo()

@@ -141,6 +141,9 @@ return [
     'llm_combo_pro' => 'stv/pro',
     'llm_combo_essencial' => 'stv/eco',
     'llm_combo_free' => 'stv/eco',
+    'llm_default_model_free' => 'deepseek/deepseek-flash',
+    'llm_default_model_essencial' => 'deepseek/deepseek-flash',
+    'llm_default_model_pro' => 'deepseek/deepseek-v4-pro',
 ];
 PHP
 }
@@ -162,6 +165,8 @@ echo "$OUT" | grep -q '"apiKey":"sk-fake-' && R=ok || R=fail
 check "devolve apiKey do gateway" "$R" "ok"
 echo "$OUT" | grep -q '"combo":"stv/pro"' && R=ok || R=fail
 check "combo coerente com o plano" "$R" "ok"
+echo "$OUT" | grep -q '"defaultModel":"deepseek/deepseek-v4-pro"' && R=ok || R=fail
+check "devolve defaultModel do plano" "$R" "ok"
 echo "$OUT" | grep -q 'costUsd' && R=leak || R=clean
 check "não vaza custo em USD" "$R" "clean"
 

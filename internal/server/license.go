@@ -148,6 +148,11 @@ func (s *Server) handleLicenseActivate(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	state := s.refreshLicense(ctx)
+	// Licença ativa com Tokens Stivetec e motor ainda não escolhido: adota
+	// native:stivetec como padrão antes de responder (idempotente).
+	if state.Licensed {
+		s.EnsureDefaultEngineForLicense(ctx)
+	}
 	_ = json.NewEncoder(w).Encode(state)
 }
 

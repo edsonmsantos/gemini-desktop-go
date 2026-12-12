@@ -26,6 +26,7 @@ function formatDuration(ms: number): string {
  */
 export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({ thinking, isStreaming }) => {
   const [isOpen, setIsOpen] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
   const [now, setNow] = useState<number>(Date.now())
   const startRef = useRef<number>(Date.now())
   const wasStreamingRef = useRef(false)
@@ -73,20 +74,24 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({ thinking, isStream
 
   if (!thinking.trim()) return null
 
+  // Máscaras de fade usam --bg-app (e não #000 literal): no tema claro o
+  // gradiente precisa partir da cor de fundo real para não manchar a borda.
   const mask =
     edge.top && edge.bottom
-      ? 'linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 24px), transparent)'
+      ? 'linear-gradient(to bottom, transparent, var(--bg-app) 24px, var(--bg-app) calc(100% - 24px), transparent)'
       : edge.top
-        ? 'linear-gradient(to bottom, transparent, #000 24px)'
+        ? 'linear-gradient(to bottom, transparent, var(--bg-app) 24px)'
         : edge.bottom
-          ? 'linear-gradient(to top, transparent, #000 24px)'
+          ? 'linear-gradient(to top, transparent, var(--bg-app) 24px)'
           : 'none'
 
   return (
     <div
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         margin: '8px 0',
-        borderRadius: 8,
+        borderRadius: 'var(--radius-md)',
         border: '1px solid var(--border-card)',
         backgroundColor: 'var(--bg-card)',
         overflow: 'hidden',
@@ -101,9 +106,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({ thinking, isStream
           alignItems: 'center',
           gap: 8,
           width: '100%',
-          padding: '8px 12px',
+          padding: '10px 14px',
           color: 'var(--text-muted)',
           fontSize: 13,
+          fontWeight: 600,
           fontStyle: 'italic',
           textAlign: 'left',
           minWidth: 0
@@ -121,7 +127,15 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({ thinking, isStream
           <ChevronRightIcon size={14} />
         </span>
         <BrainIcon size={16} color="var(--accent-blue)" />
-        <span style={{ flexShrink: 0 }}>{label}</span>
+        <span
+          style={{
+            flexShrink: 0,
+            color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)',
+            transition: 'color 0.15s'
+          }}
+        >
+          {label}
+        </span>
         {isStreaming && summary ? (
           <span style={{ color: 'var(--text-muted)', minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
             <span style={{ opacity: 0.6, flexShrink: 0 }}>·</span>

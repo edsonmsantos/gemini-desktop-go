@@ -76,4 +76,11 @@ return [
     'llm_combo_free' => 'stv/eco',
     'llm_combo_essencial' => 'stv/eco',
     'llm_combo_pro' => 'stv/pro',
+
+    // Modelo padrão entregue ao cliente por plano. O app usa esse ID quando o
+    // usuário ainda não escolheu um modelo. Precedência do valor efetivo:
+    // painel admin (tabela llm_plan_settings) > estas chaves > hardcoded.
+    'llm_default_model_free' => 'deepseek/deepseek-flash',
+    'llm_default_model_essencial' => 'deepseek/deepseek-flash',
+    'llm_default_model_pro' => 'deepseek/deepseek-v4-pro',
 ];

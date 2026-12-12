@@ -12,10 +12,14 @@
   --bg-prompt: #1e1f20;
   --bg-user-bubble: #282a2c;
   --bg-card: #1e1f20;
+  /* Superfície sutil de hover (linhas de tabela, chips, etc.) */
+  --bg-hover: #2f3133;
   --bg-code: #0d0d0e;
   --bg-code-header: #171718;
   --bg-modal: #1e1f20;
   --bg-dropdown: #282a2c;
+  /* Chip de arquivo anexado (fundo translúcido sobre a bolha) */
+  --attachment-chip-bg: rgba(255, 255, 255, 0.12);
 
   --border-subtle: #282a2c;
   --border-card: #37393b;
@@ -27,15 +31,35 @@
   --text-disabled: #5e6260;
 
   --accent-blue: #4285f4;
+  /* Alias: componentes legados usam --accent; mantém um único valor real */
+  --accent: var(--accent-blue);
   --accent-glow: radial-gradient(ellipse 90% 55% at 50% 100%, rgba(26, 68, 128, 0.42) 0%, rgba(13, 27, 42, 0.22) 55%, rgba(19, 19, 20, 0) 100%);
+
+  --warning: #f59e0b;
+  --success: #34a853;
 
   --status-pending: #8e918f;
   --status-progress: #f9ab00;
   --status-completed: #34a853;
   --status-failed: #ea4335;
 
+  /* Diff (+/-) — fundo e texto por tema */
+  --diff-add-bg: rgba(52, 168, 83, 0.15);
+  --diff-del-bg: rgba(234, 67, 53, 0.15);
+  --diff-add-text: #81c995;
+  --diff-del-text: #f28b82;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.12);
   --shadow-dropdown: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-panel: 0 8px 24px rgba(0, 0, 0, 0.5);
   --shadow-prompt: 0 4px 20px rgba(0, 0, 0, 0.35);
+
+  /* Escala de raios: xs 4 / sm 8 / md 12 / lg 16 / xl 24 */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
 }
 
 [data-theme="light"] {
@@ -48,10 +72,14 @@
   --bg-prompt: #ffffff;
   --bg-user-bubble: #f0f4f9;
   --bg-card: #f8f9fa;
+  /* Superfície sutil de hover (linhas de tabela, chips, etc.) */
+  --bg-hover: #e8eaed;
   --bg-code: #f1f3f4;
   --bg-code-header: #e8eaed;
   --bg-modal: #ffffff;
   --bg-dropdown: #ffffff;
+  /* Chip de arquivo anexado (fundo translúcido sobre a bolha) */
+  --attachment-chip-bg: rgba(26, 115, 232, 0.10);
 
   --border-subtle: #e3e3e3;
   --border-card: #dadce0;
@@ -63,15 +91,35 @@
   --text-disabled: #a8aba9;
 
   --accent-blue: #1a73e8;
+  /* Alias: componentes legados usam --accent; mantém um único valor real */
+  --accent: var(--accent-blue);
   --accent-glow: radial-gradient(ellipse 90% 55% at 50% 100%, rgba(194, 231, 255, 0.5) 0%, rgba(237, 242, 250, 0.3) 55%, rgba(255, 255, 255, 0) 100%);
+
+  --warning: #b06000;
+  --success: #188038;
 
   --status-pending: #727775;
   --status-progress: #b06000;
   --status-completed: #188038;
   --status-failed: #d93025;
 
+  /* Diff (+/-) — fundo e texto por tema */
+  --diff-add-bg: rgba(24, 128, 56, 0.10);
+  --diff-del-bg: rgba(217, 48, 37, 0.10);
+  --diff-add-text: #188038;
+  --diff-del-text: #d93025;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.08);
   --shadow-dropdown: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --shadow-panel: 0 8px 24px rgba(0, 0, 0, 0.12);
   --shadow-prompt: 0 4px 20px rgba(0, 0, 0, 0.08);
+
+  /* Escala de raios: xs 4 / sm 8 / md 12 / lg 16 / xl 24 */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
 }
 
 * {
@@ -238,3 +286,16 @@ textarea::placeholder {
 .wails-drop-target-active {
   border: 2px dashed var(--accent-blue) !important;
 }
+
+/* Shimmer de texto do indicador de progresso (padrão harness):
+   varre o gradiente do tom terciário ao primário e volta. */
+.text-shimmer {
+  background: linear-gradient(100deg, var(--text-muted) 40%, var(--text-primary) 50%, var(--text-muted) 60%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: text-shimmer 2s linear infinite;
+}
+
+@keyframes text-shimmer { to { background-position: -200% 0; } }

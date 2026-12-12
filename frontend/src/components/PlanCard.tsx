@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { CheckIcon } from './icons'
 import { Plan } from '../types'
 
@@ -7,22 +7,33 @@ interface PlanCardProps {
 }
 
 export const PlanCard: React.FC<PlanCardProps> = ({ plan }) => {
+  const [isHovered, setIsHovered] = useState(false)
+
   if (!plan.entries || plan.entries.length === 0) return null
 
   return (
     <div
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         margin: '12px 0',
-        borderRadius: 10,
+        borderRadius: 'var(--radius-md)',
         border: '1px solid var(--border-card)',
         backgroundColor: 'var(--bg-card)',
-        padding: '12px 14px',
+        padding: '10px 14px',
         display: 'flex',
         flexDirection: 'column',
         gap: 10
       }}
     >
-      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+      <div
+        style={{
+          fontSize: 13,
+          fontWeight: 600,
+          color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)',
+          transition: 'color 0.15s'
+        }}
+      >
         Plano de Etapas
       </div>
 

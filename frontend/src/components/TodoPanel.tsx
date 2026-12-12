@@ -9,6 +9,7 @@ interface TodoPanelProps {
 
 export const TodoPanel: React.FC<TodoPanelProps> = ({ plan, isStreaming }) => {
   const [isOpen, setIsOpen] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
 
   if (!plan || !plan.entries || plan.entries.length === 0) {
     return null
@@ -35,13 +36,15 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ plan, isStreaming }) => {
 
   return (
     <div
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         flex: '1 1 0%',
         minWidth: 0,
         width: '100%',
         maxWidth: 840,
         margin: 0,
-        borderRadius: 12,
+        borderRadius: 'var(--radius-md)',
         backgroundColor: 'var(--bg-card)',
         border: '1px solid var(--border-card)',
         boxShadow: 'var(--shadow-prompt)',
@@ -67,7 +70,14 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ plan, isStreaming }) => {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
           <ListTodoIcon size={16} color="var(--accent-blue)" />
-          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+          <span
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)',
+              transition: 'color 0.15s'
+            }}
+          >
             Tarefas
           </span>
           <span

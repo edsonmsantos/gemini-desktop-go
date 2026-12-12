@@ -333,7 +333,7 @@ func TestNativeEngine_UserMessageMultiTurnRegenerateAndConcurrency(t *testing.T)
 				for range evCh {
 				}
 			}()
-			srv.runNativeTurn(context.Background(), conv, conv.ACPSessionID, fmt.Sprintf("Concorrente %d", idx), nil, evCh, nil)
+			srv.runNativeTurn(context.Background(), conv, conv.ACPSessionID, fmt.Sprintf("Concorrente %d", idx), nil, evCh, nil, nil)
 			close(evCh)
 		}(i)
 	}
@@ -353,7 +353,7 @@ func TestNativeEngine_UserMessageMultiTurnRegenerateAndConcurrency(t *testing.T)
 			for range evCh {
 			}
 		}()
-		srv.runNativeTurn(context.Background(), conv, conv.ACPSessionID, "Turno com compact paralelo", nil, evCh, nil)
+		srv.runNativeTurn(context.Background(), conv, conv.ACPSessionID, "Turno com compact paralelo", nil, evCh, nil, nil)
 		close(evCh)
 	}()
 	go func() {

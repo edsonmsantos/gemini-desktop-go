@@ -237,6 +237,35 @@ func (s *Server) ActiveModels(ctx context.Context) []acp.ModelInfo {
 	return models
 }
 
+// effectiveHeadlessModel devolve o modelo padrão de turnos sem modelo explícito
+// (bot do Telegram, agendador), validado contra o motor ativo.
+func (s *Server) effectiveHeadlessModel(ctx context.Context) string {
+	s.engineMu.RLock()
+	def := strings.TrimSpace(s.engineDefaultModel)
+	s.engineMu.RUnlock()
+
+	if s.IsNativeEngine() {
+		// O turno nativo valida o ID contra o catálogo do provedor e, no modo
+		// Stivetec, usa o combo do plano quando não há modelo configurado.
+		return def
+	}
+
+	models := s.ActiveModels(ctx)
+	if def != "" {
+		for _, m := range models {
+			if strings.EqualFold(m.ID, def) {
+				return m.ID
+			}
+		}
+	}
+	// Modelo de trabalho de outro motor: usa o primeiro do catálogo ativo,
+	// mesmo critério da UI ao abrir uma conversa.
+	if len(models) > 0 {
+		return models[0].ID
+	}
+	return ""
+}
+
 // SyncSharedMCP sincroniza o catálogo central ~/.geminidesktop/mcp.json com os
 // servidores embutidos e com o agy, repassando-os para o cliente ACP.
 func (s *Server) SyncSharedMCP(ctx context.Context) *mcp.SharedConfigFile {
@@ -661,17 +690,30 @@ func (s *Server) handleSelectEngine(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- Native Turn Execution
 
-func (s *Server) runNativeTurn(ctx context.Context, conv *store.Conversation, sessID, userText string, contentBlocks []interface{}, eventCh chan<- acp.Event, obs *TurnObserver) {
+// runNativeTurn executa um turno no motor nativo. journal pode ser nil: quando
+// presente, cada evento é registrado em disco no ponto de emissão (antes de
+// entrar no eventCh), para sobreviver a um crash no meio do turno.
+func (s *Server) runNativeTurn(ctx context.Context, conv *store.Conversation, sessID, userText string, contentBlocks []interface{}, eventCh chan<- acp.Event, obs *TurnObserver, journal *TurnJournal) {
 	// Modo Tokens Stivetec: a chave vem do backend, não do config local. Buscar
 	// aqui garante mensagem clara quando a licença/plano não autoriza o turno.
+	// O combo do plano (ex.: "stv/pro") é o modelo padrão do gateway; o
+	// DefaultModel vem do painel admin (modelo padrão do plano) e tem
+	// prioridade sobre o combo.
+	var stivetecCombo string
+	var stivetecDefaultModel string
 	if s.IsStivetecEngine() {
-		if _, err := s.stivetecCredential(ctx, false); err != nil {
+		cred, err := s.stivetecCredential(ctx, false)
+		if err != nil {
 			msg := "Não foi possível usar seus tokens: " + err.Error()
 			if errors.Is(err, llmcred.ErrNotLicensed) || errors.Is(err, llmcred.ErrSuspended) {
 				msg += ". Troque para outro motor em Configurações ou regularize sua licença."
 			}
 			eventCh <- acp.Event{Type: "error", Error: &acp.ErrorEvent{Msg: msg}}
 			return
+		}
+		if cred != nil {
+			stivetecCombo = strings.TrimSpace(cred.Combo)
+			stivetecDefaultModel = strings.TrimSpace(cred.DefaultModel)
 		}
 	} else if s.resolvedAPIKey() == "" {
 		s.engineMu.RLock()
@@ -791,10 +833,18 @@ func (s *Server) runNativeTurn(ctx context.Context, conv *store.Conversation, se
 		})
 	}
 
+	// Prioridade: conversa > escolha local do usuário (Engine.DefaultModel) >
+	// modelo padrão do plano (admin) > combo do plano > hardcoded.
 	s.engineMu.RLock()
 	modelID := conv.ModelID
 	if modelID == "" {
 		modelID = s.engineDefaultModel
+	}
+	if modelID == "" && stivetecDefaultModel != "" {
+		modelID = stivetecDefaultModel
+	}
+	if modelID == "" && stivetecCombo != "" {
+		modelID = stivetecCombo
 	}
 	if modelID == "" {
 		if s.engineProvider == "commandcode" {
@@ -951,6 +1001,13 @@ func (s *Server) runNativeTurn(ctx context.Context, conv *store.Conversation, se
 				if b, err := json.Marshal(snap); err == nil {
 					_ = s.store.SetTokenSnapshotJSON(conv.ID, string(b))
 				}
+			}
+		},
+		// Journal do turno: registra o evento em disco no ponto de emissão,
+		// antes de ele entrar na fila em memória do consumidor.
+		OnEvent: func(ev acp.Event) {
+			if journal != nil {
+				journal.Record(ev)
 			}
 		},
 		Synthesis: synthesisCFG,

@@ -170,6 +170,11 @@ class Db
 
             CREATE INDEX IF NOT EXISTS idx_llm_usage_day
                 ON llm_usage_cache(day);
+
+            CREATE TABLE IF NOT EXISTS llm_plan_settings (
+                plan TEXT PRIMARY KEY,
+                default_model TEXT NOT NULL
+            );
         ");
     }
 
@@ -1197,6 +1202,40 @@ class Db
         $stmt->execute();
         $row = $stmt->fetch();
         return $row ?: [];
+    }
+
+    /**
+     * Modelo padrão por plano definido no painel.
+     *
+     * @return array<string,string> [plano => modelo]
+     */
+    public function llmPlanSettings(): array
+    {
+        $rows = $this->pdo->query('SELECT plan, default_model FROM llm_plan_settings')->fetchAll() ?: [];
+        $out = [];
+        foreach ($rows as $row) {
+            $plan = strtolower(trim((string)($row['plan'] ?? '')));
+            if ($plan === '') {
+                continue;
+            }
+            $out[$plan] = (string)($row['default_model'] ?? '');
+        }
+        return $out;
+    }
+
+    /** Grava (upsert) o modelo padrão de um plano. */
+    public function setLlmPlanDefaultModel(string $plan, string $model): void
+    {
+        $stmt = $this->pdo->prepare("
+            INSERT INTO llm_plan_settings (plan, default_model)
+            VALUES (:plan, :model)
+            ON CONFLICT(plan) DO UPDATE SET
+                default_model = excluded.default_model
+        ");
+        $stmt->execute([
+            ':plan' => strtolower(trim($plan)),
+            ':model' => trim($model),
+        ]);
     }
 
     // --------------------------------------------------------- Grupos & Skill Packs

@@ -33,6 +33,8 @@ declare global {
           InstallUpdate?: () => Promise<void>
           RevealLogsFolder?: () => Promise<string>
           CheckForUpdateNow?: () => Promise<string>
+          CheckForUpdateOnFocus?: () => Promise<string>
+          ScheduleInstallOnQuit?: () => Promise<string>
         }
       }
     }
@@ -888,6 +890,8 @@ export interface StivetecStatus {
   active: boolean
   available: boolean
   plan?: string
+  // Modelo padrão definido pelo plano (painel/admin) para o provedor Stivetec.
+  defaultModel?: string
   usage?: StivetecUsage | null
   error?: string
   code?: string
@@ -1244,9 +1248,30 @@ export async function installUpdate(): Promise<void> {
   throw new Error('InstallUpdate não está disponível no runtime atual (apenas em modo desktop Wails)')
 }
 
+// checkUpdateOnFocus dispara a checagem de atualização em segundo plano quando a
+// janela ganha foco. O backend aplica throttle próprio (10 min); no navegador (sem
+// binding Wails) a chamada é simplesmente ignorada.
+export async function checkUpdateOnFocus(): Promise<string> {
+  if (!window.go?.main?.App?.CheckForUpdateOnFocus) return ''
+  try {
+    return await window.go.main.App.CheckForUpdateOnFocus()
+  } catch {
+    return ''
+  }
+}
+
+// scheduleInstallOnQuit agenda a atualização já baixada para ser aplicada quando o
+// app for encerrado. Retorna '' em caso de sucesso ou a mensagem de erro.
+export async function scheduleInstallOnQuit(): Promise<string> {
+  if (window.go?.main?.App?.ScheduleInstallOnQuit) {
+    return window.go.main.App.ScheduleInstallOnQuit()
+  }
+  throw new Error('ScheduleInstallOnQuit não está disponível no runtime atual (apenas em modo desktop Wails)')
+}
+
 export interface UpdaterStatusResponse {
   currentVersion: string
-  status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error' | 'scheduled'
   update?: UpdateInfo | null
   error?: string
 }
@@ -1472,6 +1497,7 @@ export async function updateTelegramConfig(payload: {
   clearToken?: boolean
   defaultCwd?: string
   defaultExecutionMode?: ExecutionMode
+  modelId?: string
 }): Promise<TelegramStatus> {
   const res = await authFetch(`${getBaseURL()}/api/telegram/config`, {
     method: 'POST',

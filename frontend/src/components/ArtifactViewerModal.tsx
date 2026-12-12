@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { Artifact, FileContent } from '../types'
 import { fetchFileContent, openExternalURL, openArtifactFolder } from '../api'
 import { CloseIcon, ExternalLinkIcon, FolderIcon, SpinnerIcon } from './icons'
+import { artifactIcon } from './artifactIcon'
 
 interface ArtifactViewerModalProps {
   artifact: Artifact
@@ -12,21 +13,6 @@ const formatSize = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-const artifactIcon = (name: string): string => {
-  const ext = name.split('.').pop()?.toLowerCase() || ''
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return '🖼️'
-  if (ext === 'pdf') return '📕'
-  if (['xls', 'xlsx', 'csv', 'ods'].includes(ext)) return '📊'
-  if (['doc', 'docx', 'odt', 'rtf'].includes(ext)) return '📝'
-  if (['mp4', 'avi', 'mkv', 'mov', 'webm'].includes(ext)) return '🎬'
-  if (['mp3', 'wav', 'ogg', 'flac'].includes(ext)) return '🎵'
-  if (['zip', '7z', 'tar', 'gz', 'rar'].includes(ext)) return '🗜️'
-  if (['json', 'xml', 'yaml', 'yml', 'toml'].includes(ext)) return '⚙️'
-  if (['py', 'js', 'ts', 'go', 'rs', 'java', 'c', 'cpp', 'h', 'sh', 'html', 'css', 'sql'].includes(ext)) return '💻'
-  if (['md', 'txt', 'log', 'ini', 'conf'].includes(ext)) return '📄'
-  return '📄'
 }
 
 export const ArtifactViewerModal: React.FC<ArtifactViewerModalProps> = ({ artifact, onClose }) => {
@@ -195,6 +181,7 @@ export const ArtifactViewerModal: React.FC<ArtifactViewerModalProps> = ({ artifa
     // Texto
     return (
       <pre
+        className="selectable"
         style={{
           fontFamily: 'var(--font-mono, monospace)',
           whiteSpace: 'pre-wrap',

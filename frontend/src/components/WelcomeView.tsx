@@ -2,6 +2,14 @@ import React from 'react'
 import { PromptBar } from './PromptBar'
 import { ContextUsage, Model, ModesInfo } from '../types'
 
+// Sugestões da tela inicial: clicar envia o texto direto (mesmo caminho do composer).
+const SUGGESTIONS = [
+  'Explicar um conceito',
+  'Refatorar um código',
+  'Analisar um arquivo',
+  'Pesquisar algo'
+]
+
 interface WelcomeViewProps {
   draftResetKey?: number
   onSend: (text: string) => void
@@ -113,6 +121,48 @@ export const WelcomeView: React.FC<WelcomeViewProps> = React.memo(({
         </h1>
 
         <div style={{ width: '100%' }}>
+          {/* Sugestões rápidas: enviam pelo mesmo caminho do PromptBar (onSend) */}
+          {!locked && (
+            <div
+              style={{
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                justifyContent: 'center',
+                maxWidth: 812,
+                margin: '0 auto 16px auto'
+              }}
+            >
+              {SUGGESTIONS.map((text) => (
+                <button
+                  key={text}
+                  type="button"
+                  onClick={() => onSend(text)}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: 20,
+                    backgroundColor: 'var(--bg-pill)',
+                    border: '1px solid var(--border-card)',
+                    fontSize: 13,
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                    transition: 'background 0.15s, color 0.15s'
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--bg-pill-hover)'
+                    e.currentTarget.style.color = 'var(--text-primary)'
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--bg-pill)'
+                    e.currentTarget.style.color = 'var(--text-secondary)'
+                  }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          )}
+
           <PromptBar
             draftResetKey={draftResetKey}
             onSend={onSend}

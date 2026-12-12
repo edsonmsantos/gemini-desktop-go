@@ -8,10 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"geminidesktop-go/internal/config"
 	"geminidesktop-go/internal/license"
+	"geminidesktop-go/internal/store"
 )
 
 // TestStivetecEngineIntegration exercita o modo "Tokens Stivetec" ponta a ponta:
@@ -30,10 +34,11 @@ func TestStivetecEngineIntegration(t *testing.T) {
 		case "/api/llm/credentials":
 			credHits++
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"baseURL": "http://127.0.0.1:1/v1",
-				"apiKey":  "sk-stivetec-test",
-				"plan":    "pro",
-				"combo":   "stv/pro",
+				"baseURL":      "http://127.0.0.1:1/v1",
+				"apiKey":       "sk-stivetec-test",
+				"plan":         "pro",
+				"combo":        "stv/pro",
+				"defaultModel": "deepseek/deepseek-v4-pro",
 			})
 		case "/api/llm/usage":
 			usageHits++
@@ -84,6 +89,9 @@ func TestStivetecEngineIntegration(t *testing.T) {
 	}
 	if status["plan"] != "pro" {
 		t.Fatalf("plano = %v", status["plan"])
+	}
+	if status["defaultModel"] != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("defaultModel = %v", status["defaultModel"])
 	}
 	usage, _ := status["usage"].(map[string]any)
 	if usage == nil || usage["tokens"] != float64(4200) {
@@ -175,10 +183,11 @@ func TestStivetecWithActivationCodeAndGoogleMismatch(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/llm/credentials":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"baseURL": "http://127.0.0.1:1/v1",
-				"apiKey":  "sk-thiago",
-				"plan":    "free",
-				"combo":   "stv/eco",
+				"baseURL":      "http://127.0.0.1:1/v1",
+				"apiKey":       "sk-thiago",
+				"plan":         "free",
+				"combo":        "stv/eco",
+				"defaultModel": "deepseek/deepseek-flash",
 			})
 		case "/api/llm/usage":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -228,5 +237,272 @@ func TestStivetecWithActivationCodeAndGoogleMismatch(t *testing.T) {
 	}
 	if st["available"] != true || st["plan"] != "free" {
 		t.Fatalf("esperava available=true plan=free, obteve %+v (email=%q code=%q tok=%q)", st, gotEmail, gotCode, gotTok)
+	}
+	if st["defaultModel"] != "deepseek/deepseek-flash" {
+		t.Fatalf("defaultModel = %v", st["defaultModel"])
+	}
+}
+
+// novoServidorStivetecTeste monta um servidor com backend falso (credencial +
+// catálogo de modelos do gateway) e um verificador de licença com identidade
+// determinística, para os testes do motor padrão automático.
+func novoServidorStivetecTeste(t *testing.T, dir, cfgPath string, defaultModel string) (*Server, *int32) {
+	t.Helper()
+
+	var credHits int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/llm/credentials":
+			atomic.AddInt32(&credHits, 1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"baseURL":      backendURL(r) + "/v1",
+				"apiKey":       "sk-default-engine",
+				"plan":         "pro",
+				"combo":        "stv/pro",
+				"defaultModel": defaultModel,
+			})
+		case "/api/llm/usage":
+			_ = json.NewEncoder(w).Encode(map[string]any{"plan": "pro", "tokens": 10, "costPercent": 1})
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": defaultModel, "name": "Modelo do plano", "supported_endpoints": []string{"/chat/completions"}},
+					{"id": "stv/pro", "name": "Combo do plano", "supported_endpoints": []string{"/chat/completions"}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(backend.Close)
+
+	cfg, err := config.LoadOrInit(cfgPath)
+	if err != nil || cfg == nil {
+		t.Fatalf("config inválida: %v", err)
+	}
+	cfg.LicenseBaseURL = backend.URL
+	cfg.DefaultCWD = dir
+	if err := cfg.Save(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServerV2(nil, dir, nil, nil)
+	srv.SetConfigPath(cfgPath)
+
+	v := license.New(license.Options{
+		BaseURL:           backend.URL,
+		CachePath:         filepath.Join(dir, ".geminidesktop", "license_cache.json"),
+		CredentialsPath:   filepath.Join(dir, ".geminidesktop", "license_auth.json"),
+		DeviceID:          "device-default-engine",
+		IdentityWithToken: func() (string, string, bool) { return "cliente@example.com", "", true },
+	})
+	if err := v.SetCredentials("cliente@example.com", "GMD-AAAA-BBBB-CCCC"); err != nil {
+		t.Fatal(err)
+	}
+	srv.SetLicenseVerifier(v)
+
+	return srv, &credHits
+}
+
+// backendURL devolve a URL do backend a partir da requisição recebida.
+func backendURL(r *http.Request) string {
+	return "http://" + r.Host
+}
+
+// TestEnsureDefaultEngineForLicense cobre a adoção automática de native:stivetec
+// quando a licença tem Tokens Stivetec e o usuário nunca escolheu um motor.
+func TestEnsureDefaultEngineForLicense(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	if err := os.MkdirAll(filepath.Join(dir, ".geminidesktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(dir, ".geminidesktop", "config.json")
+	srv, credHits := novoServidorStivetecTeste(t, dir, cfgPath, "deepseek/deepseek-flash")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	srv.EnsureDefaultEngineForLicense(ctx)
+
+	cfg, err := config.LoadOrInit(cfgPath)
+	if err != nil || cfg == nil {
+		t.Fatalf("config após a chamada: %v", err)
+	}
+	if cfg.Engine.Type != "native" || cfg.Engine.Provider != "stivetec" {
+		t.Fatalf("motor esperado native:stivetec, obteve %q:%q", cfg.Engine.Type, cfg.Engine.Provider)
+	}
+	if cfg.Engine.DefaultModel != "deepseek/deepseek-flash" {
+		t.Fatalf("defaultModel = %q", cfg.Engine.DefaultModel)
+	}
+	if !srv.IsStivetecEngine() || !srv.IsNativeEngine() {
+		t.Fatalf("servidor não aplicou o motor: native=%v stivetec=%v", srv.IsNativeEngine(), srv.IsStivetecEngine())
+	}
+
+	// 2. Idempotente: com Engine.Type já definido, não busca credencial de novo.
+	before := atomic.LoadInt32(credHits)
+	srv.EnsureDefaultEngineForLicense(ctx)
+	if atomic.LoadInt32(credHits) != before {
+		t.Errorf("segunda chamada deveria ser no-op, houve nova busca de credencial")
+	}
+	cfg2, _ := config.LoadOrInit(cfgPath)
+	if cfg2 == nil || cfg2.Engine.Type != "native" || cfg2.Engine.DefaultModel != "deepseek/deepseek-flash" {
+		t.Fatalf("config mudou na segunda chamada: %+v", cfg2)
+	}
+}
+
+// TestEnsureDefaultEngineForLicenseKeepsUserChoice garante que uma escolha
+// explícita do usuário (aqui acp) nunca é sobrescrita.
+func TestEnsureDefaultEngineForLicenseKeepsUserChoice(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	if err := os.MkdirAll(filepath.Join(dir, ".geminidesktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(dir, ".geminidesktop", "config.json")
+	srv, credHits := novoServidorStivetecTeste(t, dir, cfgPath, "deepseek/deepseek-flash")
+
+	// Simula motor já escolhido pelo usuário.
+	cfg, err := config.LoadOrInit(cfgPath)
+	if err != nil || cfg == nil {
+		t.Fatalf("config inválida: %v", err)
+	}
+	cfg.Engine = config.EngineConfig{Type: "acp", Provider: "deepseek", DefaultModel: "modelo-do-usuario"}
+	if err := cfg.Save(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	srv.EnsureDefaultEngineForLicense(ctx)
+
+	after, err := config.LoadOrInit(cfgPath)
+	if err != nil || after == nil {
+		t.Fatalf("config após a chamada: %v", err)
+	}
+	if after.Engine.Type != "acp" || after.Engine.Provider != "deepseek" || after.Engine.DefaultModel != "modelo-do-usuario" {
+		t.Fatalf("escolha do usuário foi alterada: %+v", after.Engine)
+	}
+	if atomic.LoadInt32(credHits) != 0 {
+		t.Errorf("não deveria buscar credencial quando o motor já está escolhido")
+	}
+}
+
+// TestNativeTurnStivetecDefaultModelFallback verifica a cadeia de fallback do
+// turno nativo: sem modelo na conversa e sem escolha local, o modelo padrão do
+// plano (cred.DefaultModel) vence o combo do plano.
+func TestNativeTurnStivetecDefaultModelFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+
+	wsDir := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".geminidesktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".geminidesktop", "mcp.json"), []byte(`{"servers":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu       sync.Mutex
+		gotModel string
+	)
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/llm/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"baseURL":      "http://" + r.Host + "/v1",
+				"apiKey":       "sk-gateway",
+				"plan":         "free",
+				"combo":        "stv/eco",
+				"defaultModel": "deepseek/deepseek-flash",
+			})
+		case "/api/llm/usage":
+			_ = json.NewEncoder(w).Encode(map[string]any{"plan": "free", "tokens": 1, "costPercent": 0})
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "deepseek/deepseek-flash", "name": "Flash", "supported_endpoints": []string{"/chat/completions"}},
+					{"id": "stv/eco", "name": "Combo eco", "supported_endpoints": []string{"/chat/completions"}},
+				},
+			})
+		case "/v1/chat/completions":
+			var body struct {
+				Model string `json:"model"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotModel = body.Model
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(
+				"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+			))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+
+	st, err := store.NewStore(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfgPath := filepath.Join(dir, ".geminidesktop", "config.json")
+	cfg := &config.Config{
+		Engine:         config.EngineConfig{Type: "native", Provider: "stivetec"},
+		DefaultCWD:     wsDir,
+		Port:           8399,
+		LicenseBaseURL: backend.URL,
+	}
+	if err := cfg.Save(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServerV2(nil, wsDir, nil, st)
+	srv.SetConfigPath(cfgPath)
+	// Nenhum Engine.DefaultModel: a escolha local não existe.
+	srv.ConfigureEngine(cfg)
+	srv.SetDefaultExecutionMode(config.ExecutionModeTotal)
+
+	v := license.New(license.Options{
+		BaseURL:           backend.URL,
+		CachePath:         filepath.Join(dir, ".geminidesktop", "license_cache.json"),
+		CredentialsPath:   filepath.Join(dir, ".geminidesktop", "license_auth.json"),
+		DeviceID:          "device-fallback",
+		IdentityWithToken: func() (string, string, bool) { return "cliente@example.com", "", true },
+	})
+	if err := v.SetCredentials("cliente@example.com", "GMD-AAAA-BBBB-CCCC"); err != nil {
+		t.Fatal(err)
+	}
+	srv.SetLicenseVerifier(v)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := srv.RunPromptHeadless(ctx, HeadlessTurnRequest{
+		CWD:           wsDir,
+		ExecutionMode: config.ExecutionModeTotal,
+		Text:          "olá",
+	})
+	if err != nil {
+		t.Fatalf("RunPromptHeadless falhou: %v", err)
+	}
+	if !strings.Contains(res.Text, "ok") {
+		t.Fatalf("resposta inesperada: %+v", res)
+	}
+
+	mu.Lock()
+	model := gotModel
+	mu.Unlock()
+	if model != "deepseek/deepseek-flash" {
+		t.Fatalf("modelo usado = %q, esperado o defaultModel da credencial", model)
 	}
 }

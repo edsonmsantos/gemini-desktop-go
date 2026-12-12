@@ -11,6 +11,8 @@ import {
 } from './icons'
 import { ToolCall } from '../types'
 import { DiffViewer } from './DiffViewer'
+import { PathifiedText } from './PathifiedText'
+import { StatusBadge } from './StatusBadge'
 
 interface ToolCallCardProps {
   toolCall: ToolCall
@@ -18,34 +20,8 @@ interface ToolCallCardProps {
 
 export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
   const [isExpanded, setIsExpanded] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'in_progress':
-        return 'var(--status-progress)'
-      case 'completed':
-        return 'var(--status-completed)'
-      case 'failed':
-        return 'var(--status-failed)'
-      default:
-        return 'var(--status-pending)'
-    }
-  }
-
-  const getStatusLabel = (status: string) => {
-    switch (status) {
-      case 'in_progress':
-        return 'Em execução...'
-      case 'completed':
-        return 'Concluído'
-      case 'failed':
-        return 'Falhou'
-      default:
-        return 'Pendente'
-    }
-  }
-
-  const statusColor = getStatusColor(toolCall.status)
   const isPulsing = toolCall.status === 'in_progress'
   const kind = (toolCall.kind || '').toLowerCase()
 
@@ -145,7 +121,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
                   lineHeight: 1.4
                 }}
               >
-                {rawOutput}
+                <PathifiedText text={String(rawOutput)} />
               </div>
             )}
           </div>
@@ -267,7 +243,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
                 alignItems: 'center',
                 gap: 4,
                 cursor: 'pointer',
-                color: 'var(--text-muted)',
+                color: isExpanded ? 'var(--text-secondary)' : 'var(--text-muted)',
+                transition: 'color 0.15s',
                 userSelect: 'none',
                 padding: '2px 0',
                 border: 'none',
@@ -279,6 +256,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
             </button>
             {isExpanded && (
               <pre
+                className="selectable"
                 style={{
                   marginTop: 6,
                   padding: '8px 10px',
@@ -291,7 +269,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
                   whiteSpace: 'pre-wrap'
                 }}
               >
-                {JSON.stringify(rawInput, null, 2)}
+                <PathifiedText text={JSON.stringify(rawInput, null, 2)} />
               </pre>
             )}
           </div>
@@ -302,9 +280,11 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
 
   return (
     <div
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         margin: '10px 0',
-        borderRadius: 10,
+        borderRadius: 'var(--radius-md)',
         border: '1px solid var(--border-card)',
         backgroundColor: 'var(--bg-card)',
         padding: '10px 14px',
@@ -351,8 +331,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              width: 28,
-              height: 28,
+              width: 24,
+              height: 24,
               borderRadius: 6,
               backgroundColor: 'var(--bg-pill)',
               color: 'var(--text-secondary)',
@@ -364,8 +344,9 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
           <span
             style={{
               fontSize: 13,
-              fontWeight: 500,
-              color: 'var(--text-primary)',
+              fontWeight: 600,
+              color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)',
+              transition: 'color 0.15s',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap'
@@ -394,19 +375,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall }) => {
 
         {/* Status Indicador */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <span
-            className={isPulsing ? 'pulsing' : ''}
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: statusColor,
-              display: 'inline-block'
-            }}
-          />
-          <span style={{ fontSize: 12, fontWeight: 500, color: statusColor }}>
-            {getStatusLabel(toolCall.status)}
-          </span>
+          <StatusBadge status={toolCall.status} pulse={isPulsing} />
         </div>
       </button>
 

@@ -277,6 +277,7 @@ export interface WSEvent {
     | 'schedule_run_updated'
     | 'telegram_status'
     | 'models_updated'
+    | 'engines_updated'
   sessionId?: string
   conversationId?: string
   messageChunk?: { text: string }
@@ -292,7 +293,7 @@ export interface WSEvent {
   error?: { msg: string }
   browserApproval?: { id: string; tool: string; summary: string; targetUrl: string }
   update?: UpdateInfo
-  status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  status?: 'idle' | 'checking' | 'downloading' | 'ready' | 'error' | 'scheduled'
   license?: LicenseStatus
   taskId?: string
   run?: ScheduledRun
@@ -351,6 +352,8 @@ export interface Artifact {
   name: string
   size: number
   modified: number
+  /** Entrada de diretório (pasta) em vez de arquivo. */
+  isDir?: boolean
 }
 
 export interface AgentAuthStatus {
@@ -582,6 +585,7 @@ export interface TelegramStatus {
   tokenPreview?: string
   defaultCwd?: string
   defaultExecutionMode: ExecutionMode
+  defaultModel?: string
   pairingCode?: string
   pairingExpiresAt?: number
   lastError?: string

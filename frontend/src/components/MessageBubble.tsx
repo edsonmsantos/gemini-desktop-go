@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { GeminiSparkle, FileIcon } from './icons'
+import { EditIcon, FileIcon, CopyIcon, CheckIcon, RefreshIcon, ExternalLinkIcon, ChevronDownIcon } from './icons'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallCard } from './ToolCallCard'
@@ -205,25 +205,30 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
   }
 
   // Tratar mensagens com meta JSON (memoizado para não reparsear a cada render)
-  const { toolCallData, planData, attachedFiles } = useMemo(() => {
+  const { toolCallData, planData, attachedFiles, turnInterrupted } = useMemo(() => {
     let tc: ToolCall | null = null
     let plan: Plan | null = null
     let files: string[] = []
+    let interrupted = false
     if (message.meta) {
       try {
-        const parsed = JSON.parse(message.meta)
+        const parsed: unknown = JSON.parse(message.meta)
         if (message.role === 'tool_call') {
           tc = parsed as ToolCall
         } else if (message.role === 'plan') {
           plan = parsed as Plan
         } else if (message.role === 'user' && Array.isArray(parsed)) {
           files = parsed as string[]
+        } else if (message.role === 'assistant' && parsed !== null && typeof parsed === 'object') {
+          // Recuperação de crash: o turno foi cortado no meio da resposta
+          const metaObj = parsed as { stopReason?: unknown }
+          interrupted = metaObj.stopReason === 'interrupted'
         }
       } catch {
         // ignore
       }
     }
-    return { toolCallData: tc, planData: plan, attachedFiles: files }
+    return { toolCallData: tc, planData: plan, attachedFiles: files, turnInterrupted: interrupted }
   }, [message.role, message.meta])
 
   if (isUser) {
@@ -233,7 +238,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
           style={{
             display: 'flex',
             justifyContent: 'flex-end',
-            margin: '16px 0',
+            margin: '12px 0',
             width: '100%'
           }}
         >
@@ -315,7 +320,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
         style={{
           display: 'flex',
           justifyContent: 'flex-end',
-          margin: '16px 0',
+          margin: '12px 0',
           width: '100%'
         }}
       >
@@ -330,6 +335,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
             title="Editar e reenviar esta mensagem"
             className="msg-action-btn"
             style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
               alignSelf: 'flex-start',
               margin: '14px 8px 0 0',
               padding: '4px 10px',
@@ -342,7 +350,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
               opacity: 0
             }}
           >
-            ✏️ Editar
+            <EditIcon size={12} />
+            Editar
           </button>
         )}
         <div
@@ -357,7 +366,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
             lineHeight: 1.5,
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-word',
-            boxShadow: '0 1px 2px rgba(0,0,0,0.1)'
+            boxShadow: 'var(--shadow-card)'
           }}
         >
           {/* Arquivos anexados exibidos no topo da bolha do usuário */}
@@ -384,7 +393,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
                       gap: 5,
                       padding: '3px 8px',
                       borderRadius: 6,
-                      backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                      backgroundColor: 'var(--attachment-chip-bg)',
                       fontSize: 12,
                       color: 'inherit'
                     }}
@@ -436,223 +445,259 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
     <div
       className="msg-row"
       style={{
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: 16,
         margin: '20px 0',
         width: '100%'
       }}
     >
-      <div
-        style={{
-          width: 32,
-          height: 32,
-          borderRadius: '50%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          flexShrink: 0,
-          marginTop: 2
-        }}
-      >
-        <GeminiSparkle size={24} />
-      </div>
-
-      <div style={{ flex: 1, minWidth: 0 }}>
-        {isErr && errInfo ? (
-          <div
-            className="selectable"
-            style={{
-              padding: '10px 14px',
-              borderRadius: 8,
-              backgroundColor: 'rgba(234, 67, 53, 0.1)',
-              border: '1px solid var(--status-failed)',
-              color: 'var(--status-failed)',
-              fontSize: 14,
-              lineHeight: 1.5
-            }}
-          >
-            <div style={{ fontWeight: 500 }}>{errInfo.title}</div>
-            {errInfo.hint && (
-              <div style={{ marginTop: 4, fontSize: 13, color: 'var(--text-secondary)' }}>{errInfo.hint}</div>
-            )}
-            {onRegenerate && (
-              <button
-                type="button"
-                onClick={onRegenerate}
-                style={{
-                  marginTop: 8,
-                  padding: '5px 14px',
-                  borderRadius: 14,
-                  backgroundColor: 'var(--status-failed)',
-                  border: 'none',
-                  color: '#ffffff',
-                  fontSize: 13,
-                  fontWeight: 500,
-                  cursor: 'pointer'
-                }}
-              >
-                🔁 Tentar novamente
-              </button>
-            )}
-          </div>
-        ) : (
+      {isErr && errInfo ? (
+        <div
+          className="selectable"
+          style={{
+            padding: '10px 14px',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: 'rgba(234, 67, 53, 0.1)',
+            border: '1px solid var(--status-failed)',
+            color: 'var(--text-secondary)',
+            fontSize: 14,
+            lineHeight: 1.5
+          }}
+        >
+          <div style={{ fontWeight: 500, color: 'var(--status-failed)' }}>{errInfo.title}</div>
+          {errInfo.hint && (
+            <div style={{ marginTop: 4, fontSize: 13, color: 'var(--text-secondary)' }}>{errInfo.hint}</div>
+          )}
+          {onRegenerate && (
+            <button
+              type="button"
+              onClick={onRegenerate}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                marginTop: 8,
+                padding: '5px 14px',
+                borderRadius: 14,
+                backgroundColor: 'var(--status-failed)',
+                border: 'none',
+                color: '#ffffff',
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: 'pointer'
+              }}
+            >
+              <RefreshIcon size={13} />
+              Tentar novamente
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Turno cortado por queda/restart do agente: aviso discreto, só em respostas do assistente */}
+          {isAssistant && turnInterrupted && (
+            <div
+              title="Esta resposta foi interrompida (turno recuperado após reinício)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                marginBottom: 6,
+                fontSize: 11,
+                color: 'var(--text-muted)',
+                border: '1px solid var(--border-subtle)',
+                borderRadius: 10,
+                padding: '1px 8px',
+                backgroundColor: 'transparent'
+              }}
+            >
+              <span aria-hidden="true">⚠</span>
+              Turno interrompido
+            </div>
+          )}
           <div className="selectable">
             <MarkdownRenderer content={message.content} cwd={cwd} />
           </div>
-        )}
+        </>
+      )}
 
-        {/* Ações da resposta: copiar, PDF, fontes e regenerar (última) */}
-        {isAssistant && (
-          <>
-            <div
-              className="msg-action-row"
-              style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', opacity: showRegenerate ? 1 : undefined }}
-            >
-              <ActionButton onClick={handleCopy} label={copied ? '✓ Copiado' : '📋 Copiar'} />
+      {/* Ações da resposta: copiar, PDF, fontes e regenerar (última) */}
+      {isAssistant && (
+        <>
+          <div
+            className="msg-action-row"
+            style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap', opacity: showRegenerate ? 1 : undefined }}
+          >
+            <ActionButton
+              onClick={handleCopy}
+              icon={copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+              label={copied ? 'Copiado' : 'Copiar'}
+            />
+            <ActionButton
+              onClick={handleSavePdf}
+              icon={savingPdf ? undefined : savedPath ? <CheckIcon size={13} /> : <FileIcon size={13} />}
+              label={savingPdf ? '⏳ Gerando…' : savedPath ? 'Salvo' : 'Salvar PDF'}
+              title="Salvar esta resposta como PDF"
+              disabled={savingPdf}
+            />
+            {(sources.length > 0 || hasRedirects) && (
               <ActionButton
-                onClick={handleSavePdf}
-                label={savingPdf ? '⏳ Gerando…' : savedPath ? '✓ Salvo' : '📄 Salvar PDF'}
-                title="Salvar esta resposta como PDF"
-                disabled={savingPdf}
+                onClick={() => setShowSources((prev) => !prev)}
+                icon={
+                  showSources ? (
+                    <span style={{ display: 'flex', alignItems: 'center', transform: 'rotate(180deg)' }}>
+                      <ChevronDownIcon size={12} />
+                    </span>
+                  ) : (
+                    <ExternalLinkIcon size={12} />
+                  )
+                }
+                label={showSources ? 'Fontes' : `Fontes (${totalSourcesCount})`}
               />
-              {(sources.length > 0 || hasRedirects) && (
-                <ActionButton
-                  onClick={() => setShowSources((prev) => !prev)}
-                  label={showSources ? '▲ Fontes' : `🔗 Fontes (${totalSourcesCount})`}
-                />
-              )}
-              {showRegenerate && onRegenerate && (
-                <ActionButton onClick={onRegenerate} label="🔁 Regenerar" title="Descartar esta resposta e gerar outra" />
-              )}
-            </div>
-            {savedPath && (
-              <div style={{ marginTop: 6, fontSize: 12, color: 'var(--status-completed)' }}>
-                ✓ PDF salvo em {savedPath}
-              </div>
             )}
-            {showSources && (sources.length > 0 || hasRedirects) && (
-              <div
-                className="selectable"
-                style={{
-                  marginTop: 8,
-                  padding: '10px 12px',
-                  borderRadius: 10,
-                  backgroundColor: 'var(--bg-sidebar)',
-                  border: '1px solid var(--border-subtle)'
-                }}
-              >
-                {sources.length > 0 && (
-                  <>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        textTransform: 'uppercase',
-                        color: 'var(--text-muted)',
-                        fontWeight: 600,
-                        marginBottom: 6
-                      }}
-                    >
-                      Fontes mencionadas na resposta
-                    </div>
-                    {sources.map((s, i) => (
-                      <div key={s.url} style={{ display: 'flex', gap: 8, padding: '4px 0', fontSize: 13 }}>
-                        <span style={{ color: 'var(--text-muted)', flexShrink: 0, minWidth: 16 }}>{i + 1}.</span>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenSource(s.url)}
-                          title={s.url}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            color: 'var(--accent-blue)',
-                            cursor: 'pointer',
-                            textAlign: 'left',
-                            fontSize: 13,
-                            lineHeight: 1.4,
-                            wordBreak: 'break-word'
-                          }}
-                        >
-                          {s.text} ↗
-                        </button>
-                      </div>
-                    ))}
-                  </>
-                )}
-
-                {hasRedirects && (
+            {showRegenerate && onRegenerate && (
+              <ActionButton
+                onClick={onRegenerate}
+                icon={<RefreshIcon size={12} />}
+                label="Regenerar"
+                title="Descartar esta resposta e gerar outra"
+              />
+            )}
+          </div>
+          {savedPath && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                marginTop: 6,
+                fontSize: 12,
+                color: 'var(--status-completed)'
+              }}
+            >
+              <CheckIcon size={12} />
+              PDF salvo em {savedPath}
+            </div>
+          )}
+          {showSources && (sources.length > 0 || hasRedirects) && (
+            <div
+              className="selectable"
+              style={{
+                marginTop: 8,
+                padding: '10px 12px',
+                borderRadius: 10,
+                backgroundColor: 'var(--bg-sidebar)',
+                border: '1px solid var(--border-subtle)'
+              }}
+            >
+              {sources.length > 0 && (
+                <>
                   <div
                     style={{
-                      marginTop: sources.length > 0 ? 12 : 0,
-                      paddingTop: sources.length > 0 ? 8 : 0,
-                      borderTop: sources.length > 0 ? '1px solid var(--border-subtle)' : 'none'
+                      fontSize: 11,
+                      textTransform: 'uppercase',
+                      color: 'var(--text-muted)',
+                      fontWeight: 600,
+                      marginBottom: 6
                     }}
                   >
-                    <div
-                      style={{
-                        fontSize: 11,
-                        textTransform: 'uppercase',
-                        color: 'var(--text-muted)',
-                        fontWeight: 600,
-                        marginBottom: 6
-                      }}
-                    >
-                      Fontes da pesquisa (agente)
-                    </div>
-                    {isResolving && (
-                      <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '4px 0' }}>
-                        Resolvendo fontes da pesquisa…
-                      </div>
-                    )}
-                    {resolvedSources && (
-                      <>
-                        {resolvedSources
-                          .filter((s) => s.status > 0)
-                          .map((s, i) => (
-                            <div key={`resolved-${s.to}-${i}`} style={{ display: 'flex', gap: 8, padding: '4px 0', fontSize: 13 }}>
-                              <span style={{ color: 'var(--text-muted)', flexShrink: 0, minWidth: 16 }}>{i + 1}.</span>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenSource(s.to)}
-                                title={s.to}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  padding: 0,
-                                  color: 'var(--accent-blue)',
-                                  cursor: 'pointer',
-                                  textAlign: 'left',
-                                  fontSize: 13,
-                                  lineHeight: 1.4,
-                                  wordBreak: 'break-word'
-                                }}
-                              >
-                                {formatShortSource(s.to)} ↗
-                              </button>
-                            </div>
-                          ))}
-                        {resolvedSources.filter((s) => s.status === 0).length > 0 && (
-                          <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
-                            <div style={{ fontWeight: 500, marginBottom: 4 }}>Não resolvidas:</div>
-                            {resolvedSources
-                              .filter((s) => s.status === 0)
-                              .map((s, i) => (
-                                <div key={`unresolved-${s.from}-${i}`} style={{ padding: '2px 0', wordBreak: 'break-word' }}>
-                                  {s.from}
-                                </div>
-                              ))}
-                          </div>
-                        )}
-                      </>
-                    )}
+                    Fontes mencionadas na resposta
                   </div>
-                )}
-              </div>
-            )}
+                  {sources.map((s, i) => (
+                    <div key={s.url} style={{ display: 'flex', gap: 8, padding: '4px 0', fontSize: 13 }}>
+                      <span style={{ color: 'var(--text-muted)', flexShrink: 0, minWidth: 16 }}>{i + 1}.</span>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSource(s.url)}
+                        title={s.url}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: 'var(--accent-blue)',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          fontSize: 13,
+                          lineHeight: 1.4,
+                          wordBreak: 'break-word'
+                        }}
+                      >
+                        {s.text} ↗
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {hasRedirects && (
+                <div
+                  style={{
+                    marginTop: sources.length > 0 ? 12 : 0,
+                    paddingTop: sources.length > 0 ? 8 : 0,
+                    borderTop: sources.length > 0 ? '1px solid var(--border-subtle)' : 'none'
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11,
+                      textTransform: 'uppercase',
+                      color: 'var(--text-muted)',
+                      fontWeight: 600,
+                      marginBottom: 6
+                    }}
+                  >
+                    Fontes da pesquisa (agente)
+                  </div>
+                  {isResolving && (
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '4px 0' }}>
+                      Resolvendo fontes da pesquisa…
+                    </div>
+                  )}
+                  {resolvedSources && (
+                    <>
+                      {resolvedSources
+                        .filter((s) => s.status > 0)
+                        .map((s, i) => (
+                          <div key={`resolved-${s.to}-${i}`} style={{ display: 'flex', gap: 8, padding: '4px 0', fontSize: 13 }}>
+                            <span style={{ color: 'var(--text-muted)', flexShrink: 0, minWidth: 16 }}>{i + 1}.</span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSource(s.to)}
+                              title={s.to}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                padding: 0,
+                                color: 'var(--accent-blue)',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                                fontSize: 13,
+                                lineHeight: 1.4,
+                                wordBreak: 'break-word'
+                              }}
+                            >
+                              {formatShortSource(s.to)} ↗
+                            </button>
+                          </div>
+                        ))}
+                      {resolvedSources.filter((s) => s.status === 0).length > 0 && (
+                        <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+                          <div style={{ fontWeight: 500, marginBottom: 4 }}>Não resolvidas:</div>
+                          {resolvedSources
+                            .filter((s) => s.status === 0)
+                            .map((s, i) => (
+                              <div key={`unresolved-${s.from}-${i}`} style={{ padding: '2px 0', wordBreak: 'break-word' }}>
+                                {s.from}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           </>
         )}
-      </div>
     </div>
   )
 })
@@ -660,15 +705,19 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
 const ActionButton: React.FC<{
   onClick: () => void
   label: string
+  icon?: React.ReactNode
   title?: string
   disabled?: boolean
-}> = ({ onClick, label, title, disabled }) => (
+}> = ({ onClick, label, icon, title, disabled }) => (
   <button
     type="button"
     onClick={onClick}
     title={title}
     disabled={disabled}
     style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 5,
       padding: '4px 10px',
       borderRadius: 12,
       backgroundColor: 'transparent',
@@ -679,6 +728,7 @@ const ActionButton: React.FC<{
       transition: 'color 0.15s, border-color 0.15s'
     }}
   >
+    {icon}
     {label}
   </button>
 )

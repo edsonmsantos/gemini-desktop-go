@@ -86,6 +86,7 @@ type Status struct {
 	TokenPreview         string                `json:"tokenPreview,omitempty"`
 	DefaultCWD           string                `json:"defaultCwd,omitempty"`
 	DefaultExecutionMode string                `json:"defaultExecutionMode"`
+	DefaultModel         string                `json:"defaultModel,omitempty"`
 	PairingCode          string                `json:"pairingCode,omitempty"`
 	PairingExpiresAt     int64                 `json:"pairingExpiresAt,omitempty"`
 	LastError            string                `json:"lastError,omitempty"`
@@ -105,6 +106,7 @@ type Bot struct {
 	token                string
 	defaultCWD           string
 	defaultExecutionMode string
+	defaultModel         string
 
 	client      *Client
 	connected   bool
@@ -184,6 +186,7 @@ func (b *Bot) ApplyConfig(cfg config.TelegramConfig, fallbackCWD, fallbackMode s
 	b.enabled = cfg.Enabled
 	b.token = strings.TrimSpace(cfg.BotToken)
 	b.defaultCWD = strings.TrimSpace(cfg.DefaultCWD)
+	b.defaultModel = strings.TrimSpace(cfg.ModelID)
 	if b.defaultCWD == "" {
 		b.defaultCWD = fallbackCWD
 	}
@@ -356,6 +359,7 @@ func (b *Bot) Status() Status {
 		TokenPreview:         maskToken(b.token),
 		DefaultCWD:           b.defaultCWD,
 		DefaultExecutionMode: b.defaultExecutionMode,
+		DefaultModel:         b.defaultModel,
 		LastError:            b.lastError,
 		Chats:                []*store.TelegramChat{},
 	}
@@ -1174,7 +1178,12 @@ func (b *Bot) handleAuthorizedCommand(ctx context.Context, client *Client, chat 
 		}
 		modelLabel := chat.ModelID
 		if modelLabel == "" {
-			modelLabel = "(padrão do agente)"
+			b.mu.Lock()
+			modelLabel = b.defaultModel
+			b.mu.Unlock()
+		}
+		if modelLabel == "" {
+			modelLabel = "(padrão do provedor)"
 		}
 		b.mu.Lock()
 		qLen := len(b.chatQueues[chat.ChatID])
@@ -1468,6 +1477,14 @@ func (b *Bot) executeSingleTurn(ctx context.Context, client *Client, chat *store
 	if !config.IsValidExecutionMode(execMode) {
 		execMode = fallbackMode
 	}
+	// Modelo: override do chat (/modelo) > padrão do bot > padrão do motor
+	// ativo (resolvido no backend quando o valor chega vazio).
+	modelID := strings.TrimSpace(chat.ModelID)
+	if modelID == "" {
+		b.mu.Lock()
+		modelID = b.defaultModel
+		b.mu.Unlock()
+	}
 
 	// Mantém indicador "digitando..." enquanto o turno processa.
 	typingCtx, stopTyping := context.WithCancel(ctx)
@@ -1534,7 +1551,7 @@ func (b *Bot) executeSingleTurn(ctx context.Context, client *Client, chat *store
 	res, err := b.backend.ExecuteBotPrompt(turnCtx, BotPromptRequest{
 		ConversationID: chat.ActiveConversationID,
 		CWD:            cwd,
-		ModelID:        chat.ModelID,
+		ModelID:        modelID,
 		ExecutionMode:  execMode,
 		Folder:         "Telegram",
 		Text:           text,

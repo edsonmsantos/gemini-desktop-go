@@ -25,13 +25,17 @@ import (
 
 // Credential é o que o backend devolve e o cliente usa para falar com o gateway.
 type Credential struct {
-	Email     string    `json:"email,omitempty"`
-	BaseURL   string    `json:"baseURL"`
-	APIKey    string    `json:"apiKey"`
-	Plan      string    `json:"plan"`
-	Combo     string    `json:"combo"`
-	Usage     Usage     `json:"usage"`
-	FetchedAt time.Time `json:"fetchedAt"`
+	Email   string `json:"email,omitempty"`
+	BaseURL string `json:"baseURL"`
+	APIKey  string `json:"apiKey"`
+	Plan    string `json:"plan"`
+	Combo   string `json:"combo"`
+	// DefaultModel é o modelo padrão definido pelo painel admin para o plano da
+	// conta (free/essencial/pro). Serve como sugestão: a escolha local do
+	// usuário em Engine.DefaultModel continua tendo prioridade.
+	DefaultModel string    `json:"defaultModel,omitempty"`
+	Usage        Usage     `json:"usage"`
+	FetchedAt    time.Time `json:"fetchedAt"`
 }
 
 // Usage é o consumo exibido ao usuário. Tokens são a unidade visível; o limite

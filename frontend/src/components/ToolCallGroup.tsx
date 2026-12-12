@@ -47,6 +47,7 @@ interface ToolCallGroupProps {
  */
 export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ family, calls }) => {
   const [open, setOpen] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
 
   const running = calls.some((c) => c.status === 'in_progress')
   const failed = calls.some((c) => c.status === 'failed')
@@ -64,9 +65,11 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ family, calls }) =
 
   return (
     <div
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         margin: '10px 0',
-        borderRadius: 10,
+        borderRadius: 'var(--radius-md)',
         border: '1px solid var(--border-card)',
         backgroundColor: 'var(--bg-card)',
         overflow: 'hidden',
@@ -81,7 +84,7 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ family, calls }) =
           alignItems: 'center',
           gap: 10,
           width: '100%',
-          padding: '9px 14px',
+          padding: '10px 14px',
           border: 'none',
           background: 'none',
           cursor: 'pointer',
@@ -105,8 +108,8 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ family, calls }) =
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 26,
-            height: 26,
+            width: 24,
+            height: 24,
             borderRadius: 6,
             backgroundColor: 'var(--bg-pill)',
             color: 'var(--text-secondary)',
@@ -115,7 +118,14 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ family, calls }) =
         >
           {FAMILY_ICON[family]}
         </span>
-        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+        <span
+          style={{
+            fontSize: 13,
+            fontWeight: 600,
+            color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)',
+            transition: 'color 0.15s'
+          }}
+        >
           {FAMILY_LABEL[family]}
         </span>
         <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>({calls.length})</span>

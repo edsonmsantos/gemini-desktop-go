@@ -24,9 +24,30 @@ import {
 import { DiffViewer } from './DiffViewer'
 import { DiffFullScreen } from './DiffFullScreen'
 import { ArtifactViewerModal } from './ArtifactViewerModal'
-import { CheckIcon, CloseIcon, ExpandIcon, ExternalLinkIcon, RefreshIcon, SpinnerIcon } from './icons'
+import { CheckIcon, CloseIcon, ExpandIcon, ExternalLinkIcon, FolderIcon, RefreshIcon, SpinnerIcon } from './icons'
+import { StatusBadge } from './StatusBadge'
 
 export type InspectorTab = 'activity' | 'changes' | 'plan' | 'runtime' | 'artifacts'
+
+// Rótulos pt-BR dos status de subagente (o backend envia o status em inglês).
+function subagentStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending':
+      return 'pendente'
+    case 'queued':
+      return 'na fila'
+    case 'running':
+      return 'em execução'
+    case 'done':
+    case 'completed':
+      return 'concluído'
+    case 'failed':
+    case 'error':
+      return 'falhou'
+    default:
+      return status
+  }
+}
 
 // Estilo compartilhado dos itens do menu de contexto dos arquivos alterados.
 const inspectorMenuItemStyle: React.CSSProperties = {
@@ -38,7 +59,7 @@ const inspectorMenuItemStyle: React.CSSProperties = {
   border: 'none',
   backgroundColor: 'transparent',
   color: 'var(--text-primary)',
-  fontSize: 12.5,
+  fontSize: 13,
   textAlign: 'left',
   width: '100%',
   cursor: 'pointer',
@@ -149,7 +170,9 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   // Marca quando cada tool call começou a ser vista em execução, para exibir o
   // tempo decorrido no painel de atividade (o evento não traz timestamp).
   const [startedAt, setStartedAt] = useState<Record<string, number>>({})
-  const [tick, setTick] = useState(0)
+  // O estado do tick não é lido: o intervalo só força o recálculo do tempo
+  // decorrido a cada segundo.
+  const [, setTick] = useState(0)
   useEffect(() => {
     if (!isStreaming) return
     const t = setInterval(() => setTick((n) => n + 1), 1000)
@@ -323,7 +346,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   border: active ? '1px solid var(--accent-blue)' : '1px solid transparent',
                   backgroundColor: active ? 'rgba(66,133,244,0.14)' : 'transparent',
                   color: active ? 'var(--accent-blue)' : 'var(--text-secondary)',
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: active ? 600 : 500,
                   cursor: 'pointer'
                 }}
@@ -396,8 +419,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                 </span>
                 {runningCalls.map((tc) => {
                   const started = startedAt[tc.id]
-                  // `tick` apenas força o recálculo do tempo decorrido a cada segundo.
-                  const elapsed = started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) + tick * 0 : 0
+                  const elapsed = started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0
                   return (
                     <div
                       key={tc.id}
@@ -416,7 +438,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                         {tc.title || tc.name || tc.kind}
                       </span>
                       {started && (
-                        <span style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
                           {elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`}
                         </span>
                       )}
@@ -444,7 +466,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                         padding: '5px 8px',
                         borderRadius: 7,
                         backgroundColor: 'var(--bg-card)',
-                        fontSize: 11.5
+                        fontSize: 12
                       }}
                     >
                       <span style={{ fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -456,7 +478,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                           flexShrink: 0
                         }}
                       >
-                        {tc.status === 'failed' ? 'falhou' : 'ok'}
+                        {tc.status === 'failed' ? 'falhou' : 'concluído'}
                       </span>
                     </div>
                   ))}
@@ -680,7 +702,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   </div>
                 </div>
                 {diff.truncated && (
-                  <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                     Conteúdo grande: diff limitado aos primeiros 512 KB do arquivo.
                   </div>
                 )}
@@ -710,7 +732,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               }}
             >
               <div>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>Modo Plano</div>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Modo Plano</div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                   {planActive ? 'Ativo — aprovar plano via exit_plan_mode' : 'Inativo — execução direta'}
                 </div>
@@ -725,7 +747,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     border: 'none',
                     backgroundColor: planActive ? 'var(--status-failed)' : 'var(--accent-blue)',
                     color: '#fff',
-                    fontSize: 11.5,
+                    fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer'
                   }}
@@ -737,7 +759,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
 
             {entries.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: 12, textAlign: 'center' }}>
-                Nenhuma lista de tarefas (`todo_write`) registrada neste turno ainda.
+                Nenhuma lista de tarefas (todo_write) registrada neste turno ainda.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -764,7 +786,22 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                       }}
                     >
                       <span style={{ marginTop: 1 }}>
-                        {done ? <CheckIcon size={13} color="var(--status-completed)" /> : prog ? <SpinnerIcon size={13} color="var(--status-progress)" /> : '○'}
+                        {done ? (
+                          <CheckIcon size={13} color="var(--status-completed)" />
+                        ) : prog ? (
+                          <SpinnerIcon size={13} color="var(--status-progress)" />
+                        ) : (
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              width: 6,
+                              height: 6,
+                              margin: '4px 3px 0 4px',
+                              borderRadius: '50%',
+                              backgroundColor: 'var(--text-muted)'
+                            }}
+                          />
+                        )}
                       </span>
                       <span>{e.content}</span>
                     </div>
@@ -790,7 +827,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>Contexto & Tokens</span>
+                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Contexto & Tokens</span>
                 {contextUsage && (
                   <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--accent-blue)' }}>
                     {contextUsage.percent.toFixed(1)}%
@@ -799,7 +836,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               </div>
               {contextUsage ? (
                 <>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
                     ~{formatNum(contextUsage.projectedTokens || contextUsage.usedTokens)} / {formatNum(contextUsage.contextWindow)} tokens
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 8px', fontSize: 11, color: 'var(--text-muted)' }}>
@@ -811,7 +848,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     <span>Cache hit: {formatNum(contextUsage.usage?.cacheReadTokens || 0)}</span>
                   </div>
                   {(contextUsage.usage?.steps || 0) > 1 && (
-                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                       {formatNum(
                         Math.round(
                           (contextUsage.usage.uncachedInputTokens + contextUsage.usage.cacheReadTokens) /
@@ -841,7 +878,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                         border: '1px solid var(--border-card)',
                         backgroundColor: 'var(--bg-pill)',
                         color: 'var(--text-primary)',
-                        fontSize: 11.5,
+                        fontSize: 12,
                         fontWeight: 500,
                         cursor: isStreaming || compacting ? 'not-allowed' : 'pointer'
                       }}
@@ -851,7 +888,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   )}
                 </>
               ) : (
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                   Aguardando primeira chamada do turno para medir tokens.
                 </div>
               )}
@@ -863,7 +900,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                 Subagentes ({activeSubagents.length})
               </span>
               {activeSubagents.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Nenhum subagente executado neste turno.</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Nenhum subagente executado neste turno.</div>
               ) : (
                 activeSubagents.map((s) => (
                   <div
@@ -882,11 +919,11 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                       <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>
                         {s.name} {s.preset ? `(${s.preset})` : ''}
                       </span>
-                      <span style={{ fontSize: 10.5, color: s.status === 'failed' ? 'var(--status-failed)' : s.status === 'running' ? 'var(--accent-blue)' : 'var(--status-completed)' }}>
-                        {s.status === 'running' ? s.currentTool || 'em execução...' : s.status}
+                      <span style={{ fontSize: 11, color: s.status === 'failed' ? 'var(--status-failed)' : s.status === 'running' ? 'var(--accent-blue)' : 'var(--status-completed)' }}>
+                        {s.status === 'running' ? s.currentTool || 'em execução' : subagentStatusLabel(s.status)}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{s.description}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{s.description}</div>
                     {(s.summary || s.error) && (
                       <div style={{ fontSize: 11, color: s.error ? 'var(--status-failed)' : 'var(--text-muted)', whiteSpace: 'pre-wrap' }}>
                         {s.error || s.summary}
@@ -913,13 +950,13 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                       padding: '5px 8px',
                       borderRadius: 7,
                       backgroundColor: 'var(--bg-card)',
-                      fontSize: 11.5
+                      fontSize: 12
                     }}
                   >
                     <span style={{ fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {tc.title || tc.name}
                     </span>
-                    <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>{tc.status}</span>
+                    <StatusBadge status={tc.status} />
                   </div>
                 ))}
               </div>
@@ -973,7 +1010,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                 >
                   <button
                     type="button"
-                    onClick={() => setViewerArtifact(a)}
+                    onClick={() => (a.isDir ? void openArtifactFolder(a.path) : setViewerArtifact(a))}
                     style={{
                       flex: 1,
                       minWidth: 0,
@@ -985,19 +1022,37 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
-                      cursor: 'pointer'
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5
                     }}
-                    title={a.path}
+                    title={a.isDir ? 'Abrir pasta no sistema' : a.path}
                   >
-                    {a.name}
+                    {a.isDir && (
+                      <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}>
+                        <FolderIcon size={12} color="var(--accent-blue)" />
+                      </span>
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {a.isDir ? `${a.name}/` : a.name}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void openArtifactFolder(a.path)}
                     title="Abrir pasta"
-                    style={{ border: 'none', backgroundColor: 'transparent', color: 'var(--text-muted)', fontSize: 11, cursor: 'pointer' }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: 'var(--text-muted)',
+                      fontSize: 11,
+                      cursor: 'pointer'
+                    }}
                   >
-                    📁
+                    <FolderIcon size={13} />
                   </button>
                   <button
                     type="button"
@@ -1056,7 +1111,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
           >
             <div
               style={{
-                fontSize: 10.5,
+                fontSize: 11,
                 color: 'var(--text-muted)',
                 fontFamily: 'var(--font-mono)',
                 padding: '4px 8px 2px',
@@ -1088,7 +1143,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   setChangedMenu(null)
                   void openChangedInApp(rel, a.id)
                 }}
-                style={{ ...inspectorMenuItemStyle, paddingLeft: 24, fontSize: 12.5 }}
+                style={{ ...inspectorMenuItemStyle, paddingLeft: 24, fontSize: 13 }}
               >
                 {a.label}
               </button>

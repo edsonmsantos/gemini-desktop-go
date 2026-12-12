@@ -29,10 +29,11 @@ func TestFetchAndCache(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"baseURL": "https://llm.exemplo.com/v1",
-			"apiKey":  "sk-abc123",
-			"plan":    "pro",
-			"combo":   "stv/pro",
+			"baseURL":      "https://llm.exemplo.com/v1",
+			"apiKey":       "sk-abc123",
+			"plan":         "pro",
+			"combo":        "stv/pro",
+			"defaultModel": "deepseek/deepseek-v4-pro",
 		})
 	}))
 	defer srv.Close()
@@ -55,6 +56,16 @@ func TestFetchAndCache(t *testing.T) {
 	}
 	if cred.Plan != "pro" || cred.Combo != "stv/pro" {
 		t.Fatalf("plano/combo inesperados: %+v", cred)
+	}
+	// Modelo padrão do plano vem do painel admin.
+	if cred.DefaultModel != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("defaultModel inesperado: %q", cred.DefaultModel)
+	}
+
+	// O campo sobrevive ao cache em disco (leitura por outro cliente).
+	cached, ok := New(Config{BaseURL: srv.URL, CachePath: cache}).Cached()
+	if !ok || cached.DefaultModel != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("defaultModel não persistiu no cache: %+v ok=%v", cached, ok)
 	}
 
 	// Segunda chamada usa cache: não deve haver novo hit.

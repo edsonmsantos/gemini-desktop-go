@@ -126,6 +126,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [savingTelemetry, setSavingTelemetry] = useState<boolean>(false)
   const [updateChannel, setUpdateChannel] = useState<string>('stable')
   const [isSavingDevConfig, setIsSavingDevConfig] = useState<boolean>(false)
+  // Verificação automática de atualizações em segundo plano (periódica + ao focar).
+  const [autoUpdateCheck, setAutoUpdateCheck] = useState<boolean>(true)
+  const [savingAutoUpdateCheck, setSavingAutoUpdateCheck] = useState<boolean>(false)
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false)
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null)
   const [revealingLogs, setRevealingLogs] = useState<boolean>(false)
@@ -192,6 +195,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setDynamicMCP(cfg.nativeDynamicMCP !== false)
       setTelemetryEnabled(cfg.telemetry !== false)
       setUpdateChannel(cfg.updateChannel || 'stable')
+      setAutoUpdateCheck(cfg.autoUpdateCheck !== false)
       setExecutionMode(
         cfg.defaultExecutionMode === 'full' ? 'full'
           : cfg.defaultExecutionMode === 'total' ? 'total'
@@ -1154,6 +1158,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               })()}
                         </span>
                       </>
+                    )}
+
+                    {stivetec?.defaultModel && (
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        Modelo padrão do plano:{' '}
+                        <code style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                          {stivetec.defaultModel}
+                        </code>
+                      </span>
                     )}
 
                     {stivetec?.error && (
@@ -2880,6 +2893,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Verificação automática de atualizações */}
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--border-card)',
+                  backgroundColor: 'var(--bg-card)',
+                  cursor: savingAutoUpdateCheck ? 'wait' : 'pointer'
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoUpdateCheck}
+                  disabled={savingAutoUpdateCheck}
+                  onChange={async (e) => {
+                    const next = e.target.checked
+                    setSavingAutoUpdateCheck(true)
+                    try {
+                      await updateRuntimeConfig({ autoUpdateCheck: next })
+                      setAutoUpdateCheck(next)
+                    } catch (err) {
+                      setToastError(err instanceof Error ? err.message : 'Falha ao salvar')
+                    } finally {
+                      setSavingAutoUpdateCheck(false)
+                    }
+                  }}
+                  style={{
+                    width: 16,
+                    height: 16,
+                    accentColor: 'var(--accent-blue)',
+                    cursor: 'inherit',
+                    flexShrink: 0
+                  }}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Verificar atualizações automaticamente
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                    Consulta novas versões em segundo plano (a cada 4 horas e ao focar a janela) e
+                    avisa quando o download terminar.
+                  </span>
+                </div>
+              </label>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
                 <button

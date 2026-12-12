@@ -244,7 +244,12 @@ func (s *Server) RunPromptHeadless(ctx context.Context, req HeadlessTurnRequest)
 	if s.store == nil {
 		return TurnResult{}, errors.New("store não configurado")
 	}
-	if s.agentAuthBlocked() {
+	// Os gates abaixo espelham os handlers HTTP (requireAgentAuthenticated /
+	// requireLicensed): o motor nativo autentica pela chave do provedor e não
+	// depende do login do agente ACP. Sem essa distinção, o bot do Telegram e o
+	// agendador bloqueavam turnos do motor nativo (ex.: Tokens Stivetec) com
+	// "agente não autenticado".
+	if !s.IsNativeEngine() && s.agentAuthBlocked() {
 		return TurnResult{}, errors.New("agente não autenticado; faça login no Gemini Desktop")
 	}
 	if s.licenseBlocked() {
@@ -294,6 +299,13 @@ func (s *Server) RunPromptHeadless(ctx context.Context, req HeadlessTurnRequest)
 	sessID, err := s.ensureActiveSession(ctx, conv)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("falha ao inicializar sessão do agente: %w", err)
+	}
+
+	// Turnos sem modelo definido (bot do Telegram, agendador) usam o modelo
+	// padrão do motor ativo em vez de deixar o agente escolher sozinho — era o
+	// que fazia o bot cair no modelo padrão do agy.
+	if strings.TrimSpace(req.ModelID) == "" && strings.TrimSpace(conv.ModelID) == "" {
+		req.ModelID = s.effectiveHeadlessModel(ctx)
 	}
 
 	if strings.TrimSpace(req.ModelID) != "" && conv.ModelID != req.ModelID {

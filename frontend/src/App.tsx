@@ -48,6 +48,7 @@ import {
   resolveBrowserApproval,
   installUpdate,
   fetchUpdaterStatus,
+  checkUpdateOnFocus,
   wsManager
 } from './api'
 import {
@@ -139,8 +140,10 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
 
   // Auto-Atualização
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null)
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'error'>('idle')
+  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'error' | 'scheduled'>('idle')
   const [isInstallingUpdate, setIsInstallingUpdate] = useState<boolean>(false)
+  // Atualização agendada para ser aplicada ao encerrar o app ("Instalar ao sair").
+  const [updateScheduled, setUpdateScheduled] = useState<boolean>(false)
 
   // Drag & drop nativo (Wails ≥ v2.16): caminhos absolutos dos arquivos soltos
   useEffect(() => {
@@ -192,6 +195,12 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
   selectedModelIdRef.current = selectedModelId
   const selectedModeIdRef = useRef<string>('')
   selectedModeIdRef.current = selectedModeId
+  // Timestamp da última checagem de atualização disparada ao focar a janela.
+  const lastUpdateFocusCheckRef = useRef<number>(0)
+  // Versão atualmente exibida no banner (permite distinguir uma versão nova de
+  // uma reemissão do mesmo `update_available` após uma checagem em background).
+  const availableUpdateRef = useRef<UpdateInfo | null>(null)
+  availableUpdateRef.current = availableUpdate
 
   // Sincronizar tema no HTML e no localStorage
   useEffect(() => {
@@ -424,6 +433,9 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
       const upStatus = await fetchUpdaterStatus()
       if (upStatus) {
         setUpdateStatus(upStatus.status)
+        if (upStatus.status === 'scheduled') {
+          setUpdateScheduled(true)
+        }
         if (upStatus.status === 'ready' && upStatus.update) {
           setAvailableUpdate(upStatus.update)
         }
@@ -484,19 +496,74 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
     }
   }, [])
 
+  // Checagem de atualização ao focar/restaurar a janela. O debounce de ~60s evita
+  // uma consulta a cada alt-tab; o backend ainda aplica o throttle de 10 min.
+  useEffect(() => {
+    const handleWindowFocus = () => {
+      const now = Date.now()
+      if (now - lastUpdateFocusCheckRef.current < 60_000) return
+      lastUpdateFocusCheckRef.current = now
+      void checkUpdateOnFocus()
+    }
+    window.addEventListener('focus', handleWindowFocus)
+    return () => window.removeEventListener('focus', handleWindowFocus)
+  }, [])
+
+  // Re-sincroniza o estado de motor/modelos após uma troca de motor. Usado quando
+  // o usuário troca o motor nas Configurações e quando o próprio backend muda o
+  // motor ativo por conta própria (evento WS `engines_updated`, ex.: licença nova
+  // que passa a usar os Tokens Stivetec).
+  const refreshEngineState = useCallback(async () => {
+    // Dependências do motor (login do agente, conta e licença) são recarregadas
+    // em paralelo, como antes.
+    void loadAgentAuth()
+    void fetchAgentInfo().then(setAgentInfo).catch(() => {})
+    void fetchLicense().then(setLicense).catch(() => {})
+
+    const [eng, list] = await Promise.all([
+      fetchEngines().catch(() => null),
+      fetchModels().catch(() => null)
+    ])
+    if (eng) {
+      setIsNativeEngine(eng.engineType === 'native')
+      setActiveEngineId(eng.activeEngineId || 'acp:agy')
+      setUIMode(eng.uiMode === 'complete' ? 'complete' : 'simple')
+      setReasoningEffort(eng.reasoningEffort || 'high')
+      const matched = eng.engines?.find((e) => e.id === eng.activeEngineId)
+      setActiveEngineLabel(matched?.label || '')
+    }
+    if (list) {
+      setModels(list)
+      if (list.length > 0) {
+        const def = list.find((m) => m.isDefault) || list[0]
+        setSelectedModelId(def.id)
+      }
+    }
+  }, [loadAgentAuth])
+
   // Processar eventos de WebSocket
   const handleWSEvent = useCallback((event: WSEvent) => {
     // 0. Eventos de push (atualizações e aprovações do navegador)
     if (event.type === 'update_available' && event.update) {
+      const isNewVersion = availableUpdateRef.current?.version !== event.update.version
       setAvailableUpdate(event.update)
       setUpdateStatus('ready')
+      // Uma versão nova apareceu: o agendamento anterior deixa de valer. Uma
+      // reemissão da mesma versão (checagem em background) preserva o agendamento.
+      if (isNewVersion) setUpdateScheduled(false)
       return
     }
 
     if (event.type === 'update_status') {
       if (event.status) {
         setUpdateStatus(event.status)
+        if (event.status === 'scheduled') {
+          setUpdateScheduled(true)
+        }
         if (event.status === 'ready' && event.update) {
+          if (availableUpdateRef.current?.version !== event.update.version) {
+            setUpdateScheduled(false)
+          }
           setAvailableUpdate(event.update)
         }
       }
@@ -514,6 +581,13 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         const def = event.models.find((m) => m.isDefault) || event.models[0]
         setSelectedModelId(def.id)
       }
+      return
+    }
+
+    // O backend pode trocar o motor ativo por conta própria (ex.: licença nova
+    // com Tokens Stivetec). Re-sincroniza motor, modelos, conta e licença.
+    if (event.type === 'engines_updated') {
+      void refreshEngineState()
       return
     }
 
@@ -760,7 +834,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         break
       }
     }
-  }, [])
+  }, [refreshEngineState])
 
   // Manipular adição e remoção de arquivos anexados (máximo 10)
   const handleAddFiles = useCallback((newFiles: string[]) => {
@@ -1407,6 +1481,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
                 onCompact={handleCompactConversation}
                 activeSubagents={activeSubagents}
                 uiMode={uiMode}
+                onToggleUIMode={() => void handleToggleUIMode()}
                 reasoningEffort={reasoningEffort}
                 onSelectReasoningEffort={(e) => void handleSelectReasoningEffort(e)}
               />
@@ -1455,24 +1530,7 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
         cwd={currentCwd}
         onSelectConversation={handleSelectConversation}
         onEngineChanged={() => {
-          void fetchEngines().then((eng) => {
-            setIsNativeEngine(eng.engineType === 'native')
-            setActiveEngineId(eng.activeEngineId || 'acp:agy')
-            setUIMode(eng.uiMode === 'complete' ? 'complete' : 'simple')
-            setReasoningEffort(eng.reasoningEffort || 'high')
-            const matched = eng.engines?.find((e) => e.id === eng.activeEngineId)
-            setActiveEngineLabel(matched?.label || '')
-          }).catch(() => {})
-          void fetchModels().then((list) => {
-            setModels(list)
-            if (list.length > 0) {
-              const def = list.find((m) => m.isDefault) || list[0]
-              setSelectedModelId(def.id)
-            }
-          }).catch(() => {})
-          void loadAgentAuth()
-          void fetchAgentInfo().then(setAgentInfo).catch(() => {})
-          void fetchLicense().then(setLicense).catch(() => {})
+          void refreshEngineState()
         }}
       />
 
@@ -1524,6 +1582,9 @@ const [activeConversationId, setActiveConversationId] = useState<string | null>(
           setUpdateStatus('idle')
         }}
         isInstalling={isInstallingUpdate}
+        isStreaming={isStreaming}
+        updateScheduled={updateScheduled}
+        onScheduledChange={setUpdateScheduled}
       />
     </div>
   )

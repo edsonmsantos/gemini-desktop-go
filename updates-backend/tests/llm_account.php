@@ -106,6 +106,9 @@ $config = [
     'llm_combo_free' => 'stv/eco',
     'llm_combo_essencial' => 'stv/eco',
     'llm_combo_pro' => 'stv/pro',
+    'llm_default_model_free' => 'deepseek/deepseek-flash',
+    'llm_default_model_essencial' => 'deepseek/deepseek-flash',
+    'llm_default_model_pro' => 'deepseek/deepseek-v4-pro',
 ];
 $accounts = new LlmAccount($db, $config, $gateway);
 
@@ -129,6 +132,44 @@ check('credencial tem baseURL', ($creds['baseURL'] ?? '') === 'https://llm.exemp
 check('credencial tem apiKey', str_starts_with((string)($creds['apiKey'] ?? ''), 'sk-fake-'));
 check('combo do plano pro', ($creds['combo'] ?? '') === 'stv/pro');
 
+// 4b. Modelo padrão por plano: config.php > hardcoded, painel > config.php
+check(
+    'credencial tem defaultModel do plano (config)',
+    ($creds['defaultModel'] ?? '') === 'deepseek/deepseek-v4-pro',
+    (string)($creds['defaultModel'] ?? 'null')
+);
+
+$noModelCfg = new LlmAccount($db, array_diff_key($config, ['llm_default_model_pro' => true]), $gateway);
+check(
+    'fallback hardcoded do plano pro',
+    $noModelCfg->defaultModelForPlan('pro') === 'deepseek/deepseek-v4-pro',
+    $noModelCfg->defaultModelForPlan('pro')
+);
+check(
+    'fallback hardcoded do plano free',
+    $noModelCfg->defaultModelForPlan('free') === 'deepseek/deepseek-flash',
+    $noModelCfg->defaultModelForPlan('free')
+);
+check(
+    'plano desconhecido cai no modelo de free',
+    $noModelCfg->defaultModelForPlan('platina') === 'deepseek/deepseek-flash',
+    $noModelCfg->defaultModelForPlan('platina')
+);
+
+// O painel (llm_plan_settings) vence a chave do config.php.
+$db->setLlmPlanDefaultModel('pro', 'deepseek/deepseek-v4-pro-painel');
+check(
+    'modelo do painel tem prioridade sobre o config',
+    $accounts->defaultModelForPlan('pro') === 'deepseek/deepseek-v4-pro-painel',
+    $accounts->defaultModelForPlan('pro')
+);
+$db->setLlmPlanDefaultModel('pro', '');
+check(
+    'painel vazio volta para a chave do config',
+    $accounts->defaultModelForPlan('pro') === 'deepseek/deepseek-v4-pro',
+    $accounts->defaultModelForPlan('pro')
+);
+
 // 5. Tokens vêm do CLIENTE; custo vem do gateway.
 // O gateway não expõe tokens por chave, então refreshUsage só grava custo e
 // nunca deve zerar o que o cliente já reportou.
@@ -144,9 +185,14 @@ check('percentual do limite calculado', ($usage['costPercent'] ?? -1) === 0, (st
 check('USD não vaza para a UI', !isset($usage['costUsd']) && !isset($usage['cost_micros']));
 
 // 6. Troca de plano reaplica limite (essencial e free)
-$accounts->applyPlan($licenseId, 'essencial');
+$applied = $accounts->applyPlan($licenseId, 'essencial');
 check('plano essencial aplica limite 2.50', ($gateway->limits[$p1['keyId']] ?? -1) === 2.50);
 check('combo do plano essencial é stv/eco', $accounts->comboForPlan('essencial') === 'stv/eco');
+check(
+    'applyPlan devolve defaultModel do plano',
+    ($applied['defaultModel'] ?? '') === 'deepseek/deepseek-flash',
+    (string)($applied['defaultModel'] ?? 'null')
+);
 
 $accounts->applyPlan($licenseId, 'free');
 check('plano free aplica limite 0.50', ($gateway->limits[$p1['keyId']] ?? -1) === 0.50);

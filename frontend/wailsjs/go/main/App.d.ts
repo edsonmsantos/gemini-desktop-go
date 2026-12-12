@@ -7,6 +7,8 @@ export function CheckForUpdate(arg1:boolean):Promise<updater.UpdateInfo>;
 
 export function CheckForUpdateNow():Promise<string>;
 
+export function CheckForUpdateOnFocus():Promise<string>;
+
 export function GetConfig():Promise<main.AppConfigResponse>;
 
 export function GetServerURL():Promise<string>;
@@ -22,6 +24,8 @@ export function RevealArtifact(arg1:string):Promise<string>;
 export function RevealLogsFolder():Promise<string>;
 
 export function SavePdfDialog(arg1:string,arg2:string):Promise<string>;
+
+export function ScheduleInstallOnQuit():Promise<string>;
 
 export function SelectDirectory():Promise<string>;
 

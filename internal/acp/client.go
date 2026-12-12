@@ -135,6 +135,9 @@ type Client struct {
 	errorEmitted    map[string]bool
 	loadingSessions map[string]int
 	promptMu        sync.Mutex
+	// recorders guarda o gravador de eventos (journal do turno) ativo por
+	// sessão. Acesso SEMPRE sob promptMu, como os demais mapas de sessão.
+	recorders map[string]EventRecorder
 
 	pendingPerms map[string]pendingPermission // callID -> pendingPermission
 	permsMu      sync.Mutex
@@ -422,6 +425,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		sessionQueues:   make(map[string]*sessionQueue),
 		errorEmitted:    make(map[string]bool),
 		loadingSessions: make(map[string]int),
+		recorders:       make(map[string]EventRecorder),
 		pendingPerms:    make(map[string]pendingPermission),
 		sessionCaps:     make(map[string]SessionCaps),
 	}
@@ -870,6 +874,13 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	}
 }
 
+// EventRecorder recebe cada evento no ponto de emissão, ANTES de ele entrar na
+// fila em memória da sessão. É implementado pelo journal de turno do servidor
+// (o pacote acp não pode importá-lo: evita ciclo de import).
+type EventRecorder interface {
+	RecordEvent(Event)
+}
+
 type sessionQueue struct {
 	sessionID string
 	destCh    chan<- Event
@@ -930,6 +941,26 @@ func (q *sessionQueue) closeAndWait() {
 	<-q.done
 }
 
+// SetEventRecorder define (ou remove, com r == nil) o gravador de eventos da
+// sessão. O gravador recebe cada evento em emitEvent antes de ele ser
+// enfileirado — é o que garante que nada fique só na memória durante o turno.
+func (c *Client) SetEventRecorder(sessionID string, r EventRecorder) {
+	if sessionID == "" {
+		return
+	}
+	c.promptMu.Lock()
+	defer c.promptMu.Unlock()
+	if r == nil {
+		delete(c.recorders, sessionID)
+		return
+	}
+	if c.recorders == nil {
+		// Clients construídos direto nos testes têm o mapa nil.
+		c.recorders = make(map[string]EventRecorder)
+	}
+	c.recorders[sessionID] = r
+}
+
 func (c *Client) emitEvent(ev Event) {
 	c.promptMu.Lock()
 	defer c.promptMu.Unlock()
@@ -944,6 +975,14 @@ func (c *Client) emitEvent(ev Event) {
 			return
 		}
 		c.errorEmitted[ev.SessionID] = true
+	}
+
+	// 0. Journal do turno: o evento vai para o disco ANTES de entrar na fila em
+	// memória. Sem sessão identificada não há journal para consultar.
+	if ev.SessionID != "" {
+		if r := c.recorders[ev.SessionID]; r != nil {
+			r.RecordEvent(ev)
+		}
 	}
 
 	// 1. Roteamento assíncrono para a fila dedicada da sessão (zero blocking no readLoop)
