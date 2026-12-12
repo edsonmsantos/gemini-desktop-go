@@ -165,6 +165,12 @@ final class OmniRouteClient implements OmniRouteGateway
                 'dailyLimitUsd' => $key['dailyUsageLimitUsd'] ?? $status['dailyLimitUsd'] ?? null,
                 'weeklyLimitUsd' => $key['weeklyUsageLimitUsd'] ?? $status['weeklyLimitUsd'] ?? null,
                 'enabled' => (bool)($status['enabled'] ?? false),
+                // Estado das janelas: a UI mostra quanta cota resta em cada uma,
+                // sem expor valores em dólar.
+                'dailyExceeded' => (bool)($status['dailyExceeded'] ?? false),
+                'weeklyExceeded' => (bool)($status['weeklyExceeded'] ?? false),
+                'dailyResetAt' => $status['dailyResetAtIso'] ?? null,
+                'weeklyResetAt' => $status['weeklyResetAtIso'] ?? null,
                 // Diagnóstico: modelos usados sem preço no catálogo. Com a
                 // política fail_closed, o limite é bloqueado até o fim da janela.
                 'unpricedModels' => (array)($status['dailyUnpricedModels'] ?? []),

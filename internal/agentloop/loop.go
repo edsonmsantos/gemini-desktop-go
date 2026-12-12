@@ -254,7 +254,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, eventCh chan<- 
 			totUsage.CachedTokens += stepUsage.CachedTokens
 		}
 		if err != nil {
-			msgText := err.Error()
+			msgText := llm.FriendlyError(err)
 			if errors.Is(err, context.Canceled) {
 				msgText = "turno cancelado"
 			} else if errors.Is(err, context.DeadlineExceeded) {

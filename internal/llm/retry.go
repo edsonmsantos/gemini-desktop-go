@@ -2,8 +2,11 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -52,6 +55,104 @@ func (e *APIError) Retryable() bool {
 		e.StatusCode == http.StatusBadGateway ||
 		e.StatusCode == http.StatusServiceUnavailable ||
 		e.StatusCode == http.StatusGatewayTimeout
+}
+
+// FriendlyError devolve o texto exibido ao usuário para erros do provedor.
+// Respostas de cota do gateway são traduzidas para uma mensagem clara (com o
+// tempo de renovação); qualquer outro erro mantém o texto técnico.
+func FriendlyError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		if msg, ok := apiErr.quotaMessage(); ok {
+			return msg
+		}
+	}
+	return err.Error()
+}
+
+// quotaMessage reconhece o bloqueio de cota do OmniRoute e o traduz. O gateway
+// responde no formato:
+//
+//	{"error":{"message":"... daily usage quota (104%) ...","code":"usage_limit_exceeded","retry_after":6017,"reset_at":"..."}}
+type quotaErrorBody struct {
+	Error struct {
+		Message    string  `json:"message"`
+		Type       string  `json:"type"`
+		Code       string  `json:"code"`
+		RetryAfter float64 `json:"retry_after"`
+		ResetAt    string  `json:"reset_at"`
+	} `json:"error"`
+}
+
+func (e *APIError) quotaMessage() (string, bool) {
+	raw := strings.TrimSpace(e.Body)
+	if raw == "" {
+		return "", false
+	}
+	var parsed quotaErrorBody
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return "", false
+	}
+	lower := strings.ToLower(parsed.Error.Message)
+	if parsed.Error.Code != "usage_limit_exceeded" && !strings.Contains(lower, "usage quota") {
+		return "", false
+	}
+
+	window := ""
+	switch {
+	case strings.Contains(lower, "daily"):
+		window = "diário"
+	case strings.Contains(lower, "weekly"):
+		window = "semanal"
+	case strings.Contains(lower, "monthly"):
+		window = "mensal"
+	case strings.Contains(lower, "five-hour"), strings.Contains(lower, "5-hour"):
+		window = "de 5 horas"
+	}
+
+	wait := time.Duration(0)
+	if parsed.Error.RetryAfter > 0 {
+		wait = time.Duration(parsed.Error.RetryAfter * float64(time.Second))
+	}
+	if wait <= 0 {
+		wait = e.RetryAfter
+	}
+	if wait <= 0 {
+		if reset, perr := time.Parse(time.RFC3339, parsed.Error.ResetAt); perr == nil {
+			wait = time.Until(reset)
+		}
+	}
+
+	var sb strings.Builder
+	if window == "" {
+		sb.WriteString("O limite de uso do seu plano foi atingido.")
+	} else {
+		fmt.Fprintf(&sb, "O limite %s de uso do seu plano foi atingido.", window)
+	}
+	if wait > 0 {
+		fmt.Fprintf(&sb, " A cota renova em %s — depois disso você pode continuar normalmente.", humanDuration(wait))
+	}
+	return sb.String(), true
+}
+
+func humanDuration(d time.Duration) string {
+	if d < time.Minute {
+		return "menos de 1 minuto"
+	}
+	totalMinutes := int(math.Ceil(d.Minutes()))
+	hours := totalMinutes / 60
+	minutes := totalMinutes % 60
+	switch {
+	case hours == 0:
+		return fmt.Sprintf("%d min", minutes)
+	case minutes == 0:
+		return fmt.Sprintf("%dh", hours)
+	default:
+		return fmt.Sprintf("%dh%02d", hours, minutes)
+	}
 }
 
 // doWithRetry executa a criação + envio da requisição HTTP com backoff em 429/5xx.

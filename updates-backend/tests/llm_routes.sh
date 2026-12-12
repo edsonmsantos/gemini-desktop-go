@@ -76,9 +76,13 @@ class H(BaseHTTPRequestHandler):
         if 'usage-limits' in self.path:
             kid = self.path.split('/')[3]
             return self._send(200, {
-                'limits': LIMITS.get(kid, {}),
-                'counters': {'monthlyAmountUsd': 0.012, 'inputTokens': 1200,
-                             'outputTokens': 300, 'cacheReadTokens': 400, 'requests': 7},
+                'key': {'id': kid, 'usageLimitEnabled': True,
+                        'dailyUsageLimitUsd': 0.5, 'weeklyUsageLimitUsd': 1.6667},
+                'status': {'enabled': True, 'dailyLimitUsd': 0.5, 'weeklyLimitUsd': 1.6667,
+                           'dailySpentUsd': 0.562181, 'weeklySpentUsd': 0.810631,
+                           'dailyExceeded': True, 'weeklyExceeded': False,
+                           'dailyResetAtIso': '2026-12-12T03:00:00.000Z',
+                           'weeklyResetAtIso': None},
             })
         return self._send(404, {'error': 'not found'})
 
@@ -185,6 +189,14 @@ echo "$OUT3" | grep -q '"tokens"' && R=ok || R=fail
 check "devolve tokens" "$R" "ok"
 echo "$OUT3" | grep -q '"costPercent"' && R=ok || R=fail
 check "devolve percentual do limite" "$R" "ok"
+echo "$OUT3" | grep -q '"windows"' && R=ok || R=fail
+check "devolve janelas de cota" "$R" "ok"
+echo "$OUT3" | grep -q '"daily":{"percentTenths":1124' && R=ok || R=fail
+check "janela diária em percentual" "$R" "ok"
+echo "$OUT3" | grep -q '"limitReached":true' && R=ok || R=fail
+check "marca a janela esgotada" "$R" "ok"
+echo "$OUT3" | grep -q 'Usd' && R=leak || R=clean
+check "janelas não vazam USD" "$R" "clean"
 
 echo "=== validações ==="
 CODE=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST "$API/api/llm/credentials" \

@@ -35,7 +35,7 @@ pública (404) e só é alcançável em loopback pelo backend.
 | Rota | Auth | Função |
 |---|---|---|
 | `POST /api/llm/credentials` | identidade da licença | provisiona (idempotente) e devolve chave + plano + consumo |
-| `POST /api/llm/usage` | identidade da licença | consumo do mês: tokens e % do limite |
+| `POST /api/llm/usage` | identidade da licença | consumo do mês (tokens, % do limite) + janelas `daily`/`weekly`/`monthly` em percentual, lidas do gateway |
 | `GET /api/llm/summary?days=` | `X-Update-Token` | visão administrativa agregada |
 
 A identidade é a mesma de `/api/license/verify`, resolvida por
@@ -249,8 +249,15 @@ gateway, evitando ocupar workers do PHP-FPM.
 Painel no seletor de motor mostrando:
 - plano e tokens do mês (a unidade visível é **sempre** tokens);
 - barra de "% do plano" (o valor em USD nunca aparece);
+- ao passar o mouse sobre o pill de cota, as três janelas em percentual:
+  mensal, semanal e diária (com o tempo de renovação quando a diária esgota);
 - aviso a partir de 80% do limite;
 - botão "Sincronizar credencial".
+
+Erros de cota (HTTP 429 com `usage_limit_exceeded`) são traduzidos em
+`llm.FriendlyError` antes de chegar à UI e ao Telegram: o usuário vê "O limite
+diário de uso do seu plano foi atingido. A cota renova em 1h41…" em vez do JSON
+cru do gateway.
 
 ## Testes
 

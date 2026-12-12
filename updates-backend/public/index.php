@@ -510,7 +510,8 @@ if ($method === 'POST' && $uri === '/api/llm/usage') {
     try {
         $license = LicenseResolver::requireLicensed($payload, $config, new License($config), $db, $dataDir);
         $accounts = new LlmAccount($db, $config);
-        jsonResponse($accounts->usageSummary((int)$license['id']));
+        // Inclui as janelas diária/semanal/mensal para o tooltip de cota da UI.
+        jsonResponse($accounts->usageSummary((int)$license['id'], true));
     } catch (LicenseException $e) {
         jsonResponse(['error' => $e->getMessage(), 'code' => $e->errorCode()], $e->httpStatus());
     }

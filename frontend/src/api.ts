@@ -874,6 +874,18 @@ export async function activateLicense(email: string, activationCode: string): Pr
   return data as LicenseStatus
 }
 
+export interface StivetecQuotaWindow {
+  percentTenths: number
+  limitReached: boolean
+  resetAt?: string
+}
+
+export interface StivetecUsageWindows {
+  monthly?: StivetecQuotaWindow
+  weekly?: StivetecQuotaWindow
+  daily?: StivetecQuotaWindow
+}
+
 export interface StivetecUsage {
   plan: string
   tokens: number
@@ -884,6 +896,7 @@ export interface StivetecUsage {
   costPercent: number
   costPercentTenths?: number
   limitReached: boolean
+  windows?: StivetecUsageWindows
 }
 
 export interface StivetecStatus {

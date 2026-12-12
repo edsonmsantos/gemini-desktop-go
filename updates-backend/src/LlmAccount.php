@@ -250,9 +250,13 @@ final class LlmAccount
      * Expõe TOKENS (o usuário nunca vê o teto em USD) e o percentual do limite
      * já consumido, para o aviso de proximidade do teto.
      *
+     * @param bool $includeWindows inclui as janelas diária/semanal/mensal lidas
+     *        do gateway. Usado em /api/llm/usage (tooltip da UI); fica fora do
+     *        credentials() para não acoplar a entrega da chave a uma chamada de
+     *        leitura do gateway.
      * @return array<string,mixed>
      */
-    public function usageSummary(int $licenseId): array
+    public function usageSummary(int $licenseId, bool $includeWindows = false): array
     {
         $account = $this->db->getLlmAccountByLicense($licenseId);
         if ($account === null) {
@@ -268,7 +272,7 @@ final class LlmAccount
         // mostrar "0,3% usado" desde o primeiro turno.
         $percentTenths = $limit > 0 ? min(1000, (int)round($cost * 1000 / $limit)) : 0;
 
-        return [
+        $summary = [
             'plan' => (string)$account['plan'],
             'tokens' => $tokens,
             'inputTokens' => (int)$month['input_tokens'],
@@ -279,6 +283,79 @@ final class LlmAccount
             'costPercent' => $percent,
             'costPercentTenths' => $percentTenths,
             'limitReached' => $limit > 0 && $cost >= $limit,
+        ];
+
+        if ($includeWindows) {
+            $windows = $this->usageWindows($account);
+            if ($windows !== []) {
+                $summary['windows'] = $windows;
+                // O percentual mensal exibido passa a vir da leitura real do
+                // gateway (soma de snapshots diários inflava o número).
+                $monthly = $windows['monthly'];
+                $summary['costPercent'] = min(100, intdiv($monthly['percentTenths'], 10));
+                $summary['costPercentTenths'] = min(1000, $monthly['percentTenths']);
+                $summary['limitReached'] = $monthly['limitReached'];
+            }
+        }
+
+        return $summary;
+    }
+
+    /**
+     * Janelas de cota lidas do gateway, em percentual consumido.
+     *
+     * O OmniRoute não expõe uma janela mensal; o gasto semanal já inclui o
+     * diário, então `max(semanal, diário)` é o melhor proxy do acumulado do mês.
+     * Nenhum valor em USD vai para o cliente — só percentuais e o instante de
+     * renovação da janela diária.
+     *
+     * @return array<string,mixed> vazio quando o gateway não responde
+     */
+    private function usageWindows(array $account): array
+    {
+        $keyId = (string)($account['omni_key_id'] ?? '');
+        if ($keyId === '') {
+            return [];
+        }
+        try {
+            $usage = $this->client->keyUsage($keyId);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $dailyLimit = (float)($usage['limits']['dailyLimitUsd'] ?? 0);
+        $weeklyLimit = (float)($usage['limits']['weeklyLimitUsd'] ?? 0);
+        $dailySpent = (float)($usage['counters']['dailyAmountUsd'] ?? 0);
+        $weeklySpent = (float)($usage['counters']['weeklyAmountUsd'] ?? 0);
+        $monthlyLimit = (int)($account['monthly_cost_limit_micros'] ?? 0) / 1_000_000;
+        $monthlySpent = max($dailySpent, $weeklySpent);
+
+        $window = static function (float $spent, float $limit, bool $exceeded, ?string $resetAt): array {
+            $tenths = $limit > 0 ? (int)round($spent * 1000 / $limit) : 0;
+            $out = [
+                'percentTenths' => $tenths,
+                'limitReached' => $exceeded || ($limit > 0 && $spent >= $limit),
+            ];
+            if (is_string($resetAt) && $resetAt !== '') {
+                $out['resetAt'] = $resetAt;
+            }
+            return $out;
+        };
+
+        return [
+            'monthly' => $window($monthlySpent, $monthlyLimit, false, null),
+            'weekly' => $window(
+                $weeklySpent,
+                $weeklyLimit,
+                (bool)($usage['limits']['weeklyExceeded'] ?? false),
+                $usage['limits']['weeklyResetAt'] ?? null
+            ),
+            'daily' => $window(
+                $dailySpent,
+                $dailyLimit,
+                (bool)($usage['limits']['dailyExceeded'] ?? false),
+                $usage['limits']['dailyResetAt'] ?? null
+            ),
         ];
     }
 

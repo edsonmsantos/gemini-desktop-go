@@ -36,6 +36,14 @@ final class FakeGateway implements \GeminiUpdates\OmniRouteGateway
     public array $calls = [];
     public array $limits = [];
     public int $seq = 0;
+    /** Resposta de keyUsage; cada teste pode trocar por um cenário próprio. */
+    public array $usage = [
+        'limits' => [],
+        'counters' => [
+            'monthlyAmountUsd' => 0.012, 'inputTokens' => 1200,
+            'outputTokens' => 300, 'cacheReadTokens' => 400, 'requests' => 7,
+        ],
+    ];
 
     public function __construct()
     {
@@ -68,10 +76,7 @@ final class FakeGateway implements \GeminiUpdates\OmniRouteGateway
 
     public function keyUsage(string $keyId): array
     {
-        return ['limits' => [], 'counters' => [
-            'monthlyAmountUsd' => 0.012, 'inputTokens' => 1200,
-            'outputTokens' => 300, 'cacheReadTokens' => 400, 'requests' => 7,
-        ]];
+        return $this->usage;
     }
 
     public function listCombos(): array
@@ -183,6 +188,58 @@ check('tokens do cliente preservados após refresh', ($usage['tokens'] ?? -1) ==
 check('custo do gateway aplicado', ($usage['costPercent'] ?? -1) >= 0);
 check('percentual do limite calculado', ($usage['costPercent'] ?? -1) === 0, (string)($usage['costPercent'] ?? 'null'));
 check('USD não vaza para a UI', !isset($usage['costUsd']) && !isset($usage['cost_micros']));
+
+// 5b. Janelas da cota (tooltip): diário, semanal e mensal em percentual.
+// O gateway é a fonte do gasto; o mensal usa o semanal como proxy porque o
+// OmniRoute não expõe janela mensal própria.
+$gateway->usage = [
+    'limits' => [
+        'dailyLimitUsd' => 0.5,
+        'weeklyLimitUsd' => 1.6667,
+        'enabled' => true,
+        'dailyExceeded' => true,
+        'weeklyExceeded' => false,
+        'dailyResetAt' => '2026-12-12T03:00:00.000Z',
+    ],
+    'counters' => [
+        'monthlyAmountUsd' => 0.810631,
+        'dailyAmountUsd' => 0.562181,
+        'weeklyAmountUsd' => 0.810631,
+        'inputTokens' => 0, 'outputTokens' => 0, 'cacheReadTokens' => 0, 'requests' => 0,
+    ],
+];
+$withWindows = $accounts->usageSummary($licenseId, true);
+$w = $withWindows['windows'] ?? [];
+check(
+    'janela diária em percentual',
+    ($w['daily']['percentTenths'] ?? -1) === 1124,
+    (string)($w['daily']['percentTenths'] ?? 'null')
+);
+check('janela diária marcada como esgotada', ($w['daily']['limitReached'] ?? false) === true);
+check(
+    'janela diária traz o instante de renovação',
+    ($w['daily']['resetAt'] ?? '') === '2026-12-12T03:00:00.000Z',
+    (string)($w['daily']['resetAt'] ?? 'null')
+);
+check(
+    'janela semanal calculada',
+    ($w['weekly']['percentTenths'] ?? -1) === 486,
+    (string)($w['weekly']['percentTenths'] ?? 'null')
+);
+check(
+    'janela mensal usa o gasto real do gateway',
+    ($w['monthly']['percentTenths'] ?? -1) === 162,
+    (string)($w['monthly']['percentTenths'] ?? 'null')
+);
+check(
+    'percentual mensal exibido acompanha a janela',
+    ($withWindows['costPercent'] ?? -1) === 16 && ($withWindows['costPercentTenths'] ?? -1) === 162,
+    (string)($withWindows['costPercent'] ?? 'null')
+);
+check(
+    'janelas não vazam valores em USD',
+    !isset($w['daily']['spentUsd']) && !isset($w['monthly']['limitUsd'])
+);
 
 // 6. Troca de plano reaplica limite (essencial e free)
 $applied = $accounts->applyPlan($licenseId, 'essencial');

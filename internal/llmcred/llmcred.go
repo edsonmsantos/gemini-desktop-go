@@ -41,14 +41,31 @@ type Credential struct {
 // Usage é o consumo exibido ao usuário. Tokens são a unidade visível; o limite
 // interno é de custo e aparece apenas como percentual, nunca em dólar.
 type Usage struct {
-	Plan         string `json:"plan"`
-	Tokens       int64  `json:"tokens"`
-	InputTokens  int64  `json:"inputTokens"`
-	CacheTokens  int64  `json:"cacheTokens"`
-	OutputTokens int64  `json:"outputTokens"`
-	Requests     int64  `json:"requests"`
-	CostPercent  int    `json:"costPercent"`
-	LimitReached bool   `json:"limitReached"`
+	Plan         string       `json:"plan"`
+	Tokens       int64        `json:"tokens"`
+	InputTokens  int64        `json:"inputTokens"`
+	CacheTokens  int64        `json:"cacheTokens"`
+	OutputTokens int64        `json:"outputTokens"`
+	Requests     int64        `json:"requests"`
+	CostPercent  int          `json:"costPercent"`
+	LimitReached bool         `json:"limitReached"`
+	Windows      *UsageWindow `json:"windows,omitempty"`
+}
+
+// UsageWindow expõe o consumo de cada janela de cota (percentual apenas; o
+// valor em USD é visão interna do backend). ResetAt só vem preenchido quando o
+// gateway informa a renovação daquela janela.
+type UsageWindow struct {
+	Monthly QuotaWindow `json:"monthly"`
+	Weekly  QuotaWindow `json:"weekly"`
+	Daily   QuotaWindow `json:"daily"`
+}
+
+// QuotaWindow é uma janela individual da cota.
+type QuotaWindow struct {
+	PercentTenths int    `json:"percentTenths"`
+	LimitReached  bool   `json:"limitReached"`
+	ResetAt       string `json:"resetAt,omitempty"`
 }
 
 // AuthPayload fornece as credenciais da licença atual (Google ou e-mail + código
